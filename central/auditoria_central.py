@@ -344,7 +344,15 @@ class Nucleo:
                 ja = set()
                 for eid, ev in novos:
                     for sev, regra, titulo in regras_evento(ev):
-                        chave = (regra, ev.get("ses"), int(ev["ts"] // 10))
+                        # comandos diferentes geram alertas separados; registros do mesmo ato
+                        # (várias linhas de conta, várias regras removidas) viram um alerta só
+                        if ev.get("tipo") == "exec":
+                            ato = ev.get("cmd")
+                        elif regra == "contas":
+                            ato = ""
+                        else:
+                            ato = ev.get("operacao") or ""
+                        chave = (regra, ev.get("ses"), ato, int(ev["ts"] // 10))
                         if chave in ja:  # um mesmo ato costuma gerar vários registros
                             continue
                         ja.add(chave)
@@ -491,6 +499,8 @@ class Nucleo:
         evs = self.db.q("SELECT id, ts, tipo, auid, usuario, uid, usuario_real, euid, usuario_efetivo, pid, ppid, tty, exe, comm, "
                         "cwd, cmd, sucesso, chave, dados FROM eventos WHERE host=? AND boot_id=? AND ses=? ORDER BY ts, seq",
                         (host, boot, int(ses)))
+        # teclas repassadas pelo sudo repetem as do shell de dentro (agentes antigos ainda mandam)
+        evs = [e for e in evs if not (e["tipo"] == "teclas" and e.get("comm") == "sudo")]
         for e in evs:
             d = json.loads(e.pop("dados"))
             for k in ("teclas", "argv", "origem", "conta_destino", "programa", "caminhos", "processo", "operacao"):

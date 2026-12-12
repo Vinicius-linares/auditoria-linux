@@ -61,6 +61,16 @@ class TestIngestao(unittest.TestCase):
         self.assertIn("falha_sudo", self.alertas())  # bob não está no sudoers
         self.assertTrue(all(v["integro"] for v in self.n.verificar()))
 
+    def test_dois_comandos_no_mesmo_instante_geram_dois_alertas(self):
+        base = {"tipo": "exec", "auid": 1000, "usuario": "alice", "ses": 3, "sucesso": True}
+        evs = lote(self.sp, [dict(base, ts=10.0, argv=["auditctl", "-D"], cmd="auditctl -D"),
+                             dict(base, ts=11.0, argv=["auditctl", "-e", "0"], cmd="auditctl -e 0")]
+                   + [{"tipo": "config_auditoria", "operacao": "remove_rule", "auid": 1000, "usuario": "alice",
+                       "ses": 3, "ts": 10.5, "sucesso": True, "cmd": "op=remove_rule key=k%d res=1" % i} for i in range(5)])
+        self.enviar(evs)
+        self.assertEqual(self.alertas().count("auditctl"), 2)
+        self.assertEqual(self.alertas().count("config_auditoria"), 1)
+
     def test_reenvio_e_idempotente(self):
         evs = lote(self.sp, [{"tipo": "exec", "ts": 1.0, "cmd": "ls"}])
         self.enviar(evs)

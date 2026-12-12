@@ -177,7 +177,7 @@ O modelo é: **o root do servidor consegue parar a auditoria daquele servidor, m
 | Apaga ou trunca `/var/log/audit/audit.log` | O agente não depende dele (recebe direto do auditd). Gera alerta. |
 | `auditctl -D` (remover regras) | Sem `-e 2`: funciona, mas gera alerta na hora e o pulso seguinte avisa "regras removidas". O que for digitado depois ainda chega pelas teclas. Com `-e 2`: o kernel recusa e gera alerta. |
 | `auditctl -e 0` (desligar) | Com `-e 2`: recusado. Sem: alerta imediato e no pulso. |
-| Mata o coletor | O auditd reinicia o plugin sozinho. |
+| Mata o coletor | O auditd reinicia o plugin sozinho (até `max_restarts` vezes, 10 por padrão). Se ele desistir, a central alerta "coletor parado" em até 2 minutos; `systemctl reload auditd` (ou `kill -HUP` no auditd) sobe o coletor de novo. |
 | Mata o enviador | O systemd reinicia. Se não voltar, alerta "sem contato" depois de `limite_sem_contato` segundos. |
 | Apaga o spool local | O coletor percebe, abre um spool novo com outra "época" e manda alerta. A central também acusa a troca de época. Eventos que ainda não tinham sido enviados se perdem, e isso fica registrado. |
 | Edita eventos no spool | A central confere o hash de cada evento e a cadeia: alerta "lote adulterado" ou "cadeia quebrada". |
@@ -210,7 +210,8 @@ Testado e funcionando:
 - Um segundo servidor simulado (mandando um log real capturado antes) aparecendo separado no painel.
 - Instalador do agente (`instalar-agente.sh`) e da central (`instalar-central.sh`) rodados nesta VM; central rodando com o usuário sem privilégio `auditoria`.
 - Painel web testado com um navegador simulado (jsdom) contra a central real: login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
-- 30 testes automáticos (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel.
+- Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos.
+- 31 testes automáticos (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel.
 
 Não testado:
 

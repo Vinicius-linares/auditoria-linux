@@ -231,7 +231,9 @@ class Montador:
             return
         try:
             for ev in normalizar(g["regs"]):
-                if ev["tipo"] == "teclas" and self._tty_repetido(ev):
+                # o sudo (com use_pty) repassa ao programa de dentro o que foi digitado; o shell
+                # de dentro já grava as mesmas teclas, então a cópia do sudo só duplica
+                if ev["tipo"] == "teclas" and (ev.get("comm") == "sudo" or self._tty_repetido(ev)):
                     continue
                 self.entregar(ev)
         except Exception:  # um registro estranho não pode derrubar o coletor
