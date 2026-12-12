@@ -290,3 +290,7 @@ Todas as rotas de leitura exigem login no painel (cookie de sessão).
 3. Ler o log do kernel enquanto o auditd estiver parado, para cobrir a lacuna de "matar o auditd".
 4. Gravar a saída dos comandos com tlog nos servidores mais sensíveis.
 5. Ancorar o último hash de cada servidor fora da central (por exemplo, mandar por e-mail uma vez por dia) para que nem o root da central consiga reescrever a história sem ser percebido.
+
+## Licença
+
+MIT. Veja o arquivo [`LICENSE`](LICENSE). Você pode usar, modificar e distribuir, inclusive em projetos comerciais, desde que mantenha o aviso de copyright. O software é fornecido sem garantia.
