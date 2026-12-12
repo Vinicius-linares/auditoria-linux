@@ -3,7 +3,7 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"; // só neste teste local com cer
 const { JSDOM } = require("jsdom");
 const fs = require("fs");
 const BASE = "https://127.0.0.1:8443";
-const WEB = "/mnt/project-files/auditoria-linux/central/web/";
+const WEB = require("path").join(__dirname, "..", "..", "central", "web") + "/";
 let cookie = "";
 async function fetchReal(caminho, op = {}) {
   const h = { ...(op.headers || {}), Cookie: cookie };
@@ -27,15 +27,15 @@ const espera = ms => new Promise(r => setTimeout(r, ms));
   console.log("app visível:", !$("#app").classList.contains("oculto"));
   console.log("resumo:", $("#resumo").textContent.replace(/\s+/g, " ").trim());
   console.log("linhas atividade:", $("#t-atividade").children.length);
-  // filtro: só root, usuário alice
-  const f = $("#f-atividade"); f.querySelector("[name=usuario]").value = "alice"; f.querySelector("[name=como_root]").checked = true; f.querySelector("[name=texto]").value = "shadow";
+  // filtro: só root, usuário vinicius
+  const f = $("#f-atividade"); f.querySelector("[name=usuario]").value = "vinicius"; f.querySelector("[name=como_root]").checked = true; f.querySelector("[name=texto]").value = "shadow";
   f.dispatchEvent(new w.Event("submit", { cancelable: true })); await espera(800);
-  console.log("alice como root com 'shadow':", [...$("#t-atividade").children].map(tr => tr.textContent.replace(/\s+/g, " ").trim()));
+  console.log("vinicius como root com 'shadow':", [...$("#t-atividade").children].map(tr => tr.textContent.replace(/\s+/g, " ").trim()));
   // sessões
   w.document.querySelector('nav button[data-aba="sessoes"]').click(); await espera(800);
   const linhas = [...$("#t-sessoes").children];
   console.log("sessões:", linhas.length, "|", linhas[0].textContent.replace(/\s+/g, " ").trim());
-  linhas.find(l => l.dataset.host === "srv-lab-01" && l.dataset.ses === "5").click(); await espera(800);
+  (linhas.find(l => l.dataset.ses === process.env.SESSAO) || linhas[0]).click(); await espera(800);
   console.log("cabeçalho sessão:", $("#sessao-cab").textContent.replace(/\s+/g, " ").trim());
   console.log("faixas de alerta:", [...$("#sessao-alertas").children].map(d => d.textContent.trim()));
   console.log("linhas na linha do tempo (sem ruído):", $("#sessao-corpo").querySelectorAll("tr").length);

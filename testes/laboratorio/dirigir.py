@@ -18,8 +18,11 @@ def run(user, steps, log):
                 out += d
     drain(1.5)
     for s in steps:
-        if isinstance(s, tuple) and s[0] == "wait":
+        if isinstance(s, (list, tuple)) and s[0] == "wait":
             drain(s[1]); continue
+        if s.startswith("$SENHA_"):
+            # senhas de laboratório vêm do ambiente, nunca do roteiro
+            s = os.environ[s[1:]]
         os.write(fd, s.encode() + b"\r"); drain(0.8)
     drain(1.0)
     try: os.waitpid(pid, 0)

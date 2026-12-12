@@ -44,31 +44,31 @@ class TestFormato(unittest.TestCase):
 
 
 class TestAmostraReal(unittest.TestCase):
-    """A amostra foi gravada de verdade: SSH de alice e bob, sudo -i, su - bob, su -."""
+    """A amostra foi gravada de verdade: SSH do vinicius e do bob, sudo -i, su - bob, su -."""
 
     @classmethod
     def setUpClass(cls):
         cls.evs = eventos_da_amostra()
 
-    def test_comando_apos_sudo_continua_da_alice(self):
+    def test_comando_apos_sudo_continua_do_vinicius(self):
         ev = [e for e in self.evs if e["tipo"] == "exec" and e.get("cmd") == "useradd -m eve"][0]
-        self.assertEqual(ev["usuario"], "alice")
+        self.assertEqual(ev["usuario"], "vinicius")
         self.assertEqual(ev["usuario_efetivo"], "root")
-        self.assertEqual(ev["ses"], 1)
+        self.assertEqual(ev["ses"], 21)
         self.assertEqual(ev["cwd"], "/root")
 
     def test_su_para_root_do_bob(self):
         ev = [e for e in self.evs if e["tipo"] == "exec" and e.get("cmd", "").startswith("python3 -c")][0]
-        self.assertEqual((ev["usuario"], ev["usuario_efetivo"], ev["ses"]), ("bob", "root", 2))
+        self.assertEqual((ev["usuario"], ev["usuario_efetivo"], ev["ses"]), ("bob", "root", 22))
         filho = [e for e in self.evs if e["tipo"] == "exec" and e.get("cmd") == "id -un"][0]
         self.assertEqual(filho["usuario"], "bob")  # processo filho do python também é atribuído ao bob
 
     def test_sudo_e_privilegio(self):
         sudo = [e for e in self.evs if e["tipo"] == "sudo"]
-        self.assertEqual([(e["usuario"], e["cmd"], e["sucesso"]) for e in sudo], [("alice", "-bash", True), ("bob", "ls", False)])
+        self.assertEqual([(e["usuario"], e["cmd"], e["sucesso"]) for e in sudo], [("vinicius", "-bash", True), ("bob", "ls", False)])
         priv = [(e["usuario"], e["programa"], e["conta_destino"]) for e in self.evs if e["tipo"] == "privilegio"]
-        self.assertIn(("alice", "sudo", "root"), priv)
-        self.assertIn(("alice", "su", "bob"), priv)
+        self.assertIn(("vinicius", "sudo", "root"), priv)
+        self.assertIn(("vinicius", "su", "bob"), priv)
         self.assertIn(("bob", "su", "root"), priv)
 
     def test_teclas_sem_duplicata_do_sudo(self):
@@ -79,7 +79,7 @@ class TestAmostraReal(unittest.TestCase):
 
     def test_login_com_origem(self):
         l = [e for e in self.evs if e["tipo"] == "login"]
-        self.assertEqual([(e["usuario"], e["origem"]) for e in l], [("alice", "127.0.0.1"), ("bob", "127.0.0.1")])
+        self.assertEqual([(e["usuario"], e["origem"]) for e in l], [("vinicius", "127.0.0.1"), ("bob", "127.0.0.1")])
 
     def test_execve_enoent_descartado(self):
         self.assertFalse([e for e in self.evs if "run-parts" in (e.get("cmd") or "") and e["tipo"] == "arquivo"])

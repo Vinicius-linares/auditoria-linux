@@ -29,7 +29,7 @@ Tudo é Python 3 puro (só biblioteca padrão), sem banco externo e sem dependê
 
 Quando alguém faz login (SSH, console), o kernel grava no processo dois valores: o **auid** (login uid, quem fez o login) e o **ses** (número da sessão). Esses valores passam para todos os processos filhos e **não mudam** com `sudo`, `su`, `sudo -i` ou programas setuid. Com `--loginuid-immutable` nas regras, nem o root consegue trocá-los.
 
-Então, quando a `alice` entra por SSH, dá `sudo -i` e depois `su - bob`, cada comando continua registrado como "alice, sessão 3", com a informação extra de que estava rodando como root ou como bob.
+Então, quando o `vinicius` entra por SSH, dá `sudo -i` e depois `su - bob`, cada comando continua registrado como "vinicius, sessão 17", com a informação extra de que estava rodando como root ou como bob.
 
 ### No servidor monitorado (agente)
 
@@ -59,6 +59,19 @@ Então, quando a `alice` entra por SSH, dá `sudo -i` e depois `su - bob`, cada 
 
 ## Instalação
 
+Você precisa de:
+
+- uma máquina para a **central** (Linux com Python 3.8 ou mais novo), separada dos servidores monitorados;
+- em cada **servidor monitorado**: Linux com Python 3 e acesso de root (o `auditd` é instalado pelo script se faltar);
+- a porta 8443 da central liberada para os servidores e para quem vai abrir o painel.
+
+Baixe o projeto na central e em cada servidor:
+
+```sh
+git clone https://github.com/Vinicius-linares/auditoria-linux.git
+cd auditoria-linux
+```
+
 Testado em Ubuntu 24.04. Deve funcionar em Debian 12, RHEL/Rocky/Alma 8 e 9 (os scripts tratam `apt` e `dnf`), mas isso não foi testado.
 
 > Os scripts são rodados com `sh script.sh` porque a pasta pode estar montada sem permissão de execução. Rode como root.
@@ -72,6 +85,8 @@ cd central
 sudo sh instalar-central.sh --nome auditoria.suaempresa.com.br --ip 10.0.0.5
 ```
 
+Troque `auditoria.suaempresa.com.br` e `10.0.0.5` pelo nome e pelo IP da sua central. Eles entram no certificado TLS, então use os mesmos que os servidores vão usar para chegar nela.
+
 O script cria o usuário de sistema `auditoria`, instala em `/opt/auditoria-central`, gera um certificado TLS próprio, pede a senha do painel (usuário `admin`) e, se houver systemd, liga o serviço `auditoria-central`.
 
 Painel: `https://auditoria.suaempresa.com.br:8443` (o navegador vai avisar do certificado autoassinado; para produção use um certificado de verdade em `certificado`/`chave_tls` do `central.conf`, ou um proxy como Caddy/nginx na frente).
@@ -83,7 +98,7 @@ sudo -u auditoria python3 /opt/auditoria-central/auditoria_central.py \
   -c /etc/auditoria-central/central.conf host-adicionar web-01
 ```
 
-Isso imprime a chave daquele servidor. Guarde-a para o passo 2. Copie também `/etc/auditoria-central/tls.crt` para o servidor.
+Troque `web-01` pelo nome do servidor (é o nome que vai aparecer no painel). Isso imprime a chave daquele servidor. Guarde-a para o passo 2. Copie também `/etc/auditoria-central/tls.crt` para o servidor, por exemplo com `scp`.
 
 ### 2. Agente (em cada servidor)
 
@@ -94,7 +109,7 @@ sudo sh instalar-agente.sh --host web-01 \
   --chave COLE-A-CHAVE-AQUI --ca /caminho/para/tls.crt
 ```
 
-O script instala o `auditd` se faltar, copia o agente para `/opt/auditoria-agente`, grava a configuração em `/etc/auditoria-agente/agente.conf` (permissão 600), instala as regras, o plugin do auditd, o `pam_tty_audit` no login por SSH e console (guardando cópia dos arquivos originais com final `.antes-auditoria`) e liga o enviador no systemd.
+Use o mesmo nome de servidor e a chave do passo 1. O script instala o `auditd` se faltar, copia o agente para `/opt/auditoria-agente`, grava a configuração em `/etc/auditoria-agente/agente.conf` (permissão 600), instala as regras, o plugin do auditd, o `pam_tty_audit` no login por SSH e console (guardando cópia dos arquivos originais com final `.antes-auditoria`) e liga o enviador no systemd.
 
 Opções:
 
@@ -107,29 +122,38 @@ Para conferir:
 sudo python3 /opt/auditoria-agente/auditoria_agente.py -c /etc/auditoria-agente/agente.conf status
 ```
 
+Depois, entre no servidor com um usuário comum, rode alguns comandos e um `sudo -i`, saia, e veja a sessão aparecer no painel ou com `auditoria_central.py sessoes --desde 10m` na central.
+
 ### Avise os usuários
 
 Gravar o que as pessoas digitam é monitoramento de funcionários. No Brasil isso tem a ver com a LGPD e com a política interna da empresa: deixe por escrito que os servidores são monitorados (por exemplo, num banner de login do SSH e na política de uso). O sistema nunca grava senhas digitadas em prompts de senha, mas grava qualquer coisa digitada na linha de comando, inclusive uma senha colada por engano num comando.
 
 ## Investigando
 
-Pelo painel ou pela linha de comando da central (`auditoria_central.py -c /etc/auditoria-central/central.conf ...`):
+Pelo painel ou pela linha de comando da central. Nos exemplos abaixo, `auditoria_central.py` é um atalho para:
+
+```sh
+sudo -u auditoria python3 /opt/auditoria-central/auditoria_central.py -c /etc/auditoria-central/central.conf
+```
+
+Você pode criar esse atalho com um alias no seu shell.
+
 
 ```sh
 # sessões das últimas 24 horas
 auditoria_central.py sessoes --desde 24h
 
 # sessões de um usuário num servidor
-auditoria_central.py sessoes --usuario alice --host web-01 --desde 7d
+auditoria_central.py sessoes --usuario vinicius --host web-01 --desde 7d
 
 # tudo o que aconteceu numa sessão (comandos, quem virou quem, alertas)
-auditoria_central.py sessao web-01 3
+auditoria_central.py sessao web-01 17
 
 # só o que foi digitado
-auditoria_central.py sessao web-01 3 --teclas
+auditoria_central.py sessao web-01 17 --teclas
 
-# o que a alice rodou como root na última hora
-auditoria_central.py buscar --usuario alice --como-root --desde 1h
+# o que o vinicius rodou como root na última hora
+auditoria_central.py buscar --usuario vinicius --como-root --desde 1h
 
 # quem rodou algo com "shadow" entre duas datas
 auditoria_central.py buscar --texto shadow --desde 2026-12-01 --ate 2026-12-12
@@ -148,12 +172,12 @@ Exemplos com saídas reais, incluindo os dois ataques testados, estão em [`exem
 ### Como ler uma sessão
 
 ```
-2026-12-12 16:23:27  exec        root   # sudo -i
-2026-12-12 16:23:28  privilegio  alice  $ sudo → root
-2026-12-12 16:23:31  exec        root   # cat /etc/shadow
+2026-12-12 17:18:15  exec       root     # sudo -i
+2026-12-12 17:18:16  privilegio vinicius $ sudo → root
+2026-12-12 17:18:19  exec       root     # cat /etc/shadow
 ```
 
-Cada linha é atribuída a quem fez o login (`alice`). A coluna do meio e o `#` mostram com qual usuário o comando rodou de fato.
+Cada linha é atribuída a quem fez o login (`vinicius`). A coluna do meio e o `#` mostram com qual usuário o comando rodou de fato.
 
 ## Alertas
 
@@ -203,15 +227,15 @@ Ambiente: uma VM Ubuntu 24.04 com auditd 3.1.2 rodando de verdade no kernel, ssh
 
 Testado e funcionando:
 
-- Sessões SSH reais da `alice` e do `bob` com `sudo -i`, `su - bob`, `su -`, `python3 -c 'os.system(...)'`: todos os comandos chegaram à central atribuídos a quem fez o login, com o usuário efetivo correto, e as teclas apareceram.
-- Ataque 1, como root: `history -c`, truncar o `audit.log`, `auditctl -D`, copiar `/etc/shadow`, matar o agente, apagar o spool. Todos geraram alerta; o auditd reiniciou o coletor e o que foi digitado depois chegou à central.
+- Sessões SSH reais do `vinicius` e do `bob` com `sudo -i`, `su - bob`, `su -`, `python3 -c 'os.system(...)'`: todos os comandos chegaram à central atribuídos a quem fez o login, com o usuário efetivo correto, e as teclas apareceram.
+- Ataque 1, como root: `history -c`, truncar o `audit.log`, `auditctl -D`, copiar `/etc/shadow`, matar o agente, apagar o spool. Apagar o histórico, mexer no `audit.log`, o `auditctl -D` (recusado pelo kernel) e apagar o spool geraram alerta. A cópia do `/etc/shadow` ficou registrada, mas não tem alerta próprio. O comando que matou o agente se perdeu porque derrubou o próprio coletor, mas aparece no que foi digitado. O auditd reiniciou o coletor sozinho e tudo depois chegou à central.
 - Ataque 2, com `-e 2`: o kernel recusou `auditctl -D` e `auditctl -e 0` e isso gerou alerta. Matar o auditd funcionou, gerou alerta na hora e outro pelo pulso, e o que veio depois não chegou (ver Limites).
 - Servidor sem contato: alerta depois do limite e alerta de volta quando o enviador voltou.
 - Um segundo servidor simulado (mandando um log real capturado antes) aparecendo separado no painel.
 - Instalador do agente (`instalar-agente.sh`) e da central (`instalar-central.sh`) rodados nesta VM; central rodando com o usuário sem privilégio `auditoria`.
 - Painel web testado com um navegador simulado (jsdom) contra a central real: login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
-- Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos.
-- 31 testes automáticos (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel.
+- Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos, e alerta de volta quando o auditd foi religado.
+- 31 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel.
 
 Não testado:
 
@@ -240,7 +264,7 @@ central/
 testes/
   test_agente.py, test_central.py   testes automáticos
   amostras/                    log real do auditd usado nos testes
-  laboratorio/                 scripts usados para gerar sessões e ataques reais
+  laboratorio/                 scripts usados para gerar sessões e ataques reais (veja o LEIA-ME de lá)
 exemplos/
   investigacao.md              saídas reais das buscas e dos ataques
 ```

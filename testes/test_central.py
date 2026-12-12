@@ -53,19 +53,19 @@ class TestIngestao(unittest.TestCase):
         r = self.enviar(evs)
         self.assertEqual(r["ultimo_seq"], len(evs))
         sess = {(s["usuario"], s["ses"]) for s in self.n.sessoes({})}
-        self.assertEqual(sess, {("alice", 1), ("bob", 2)})
-        root_alice = self.n.buscar({"usuario": "alice", "como_root": "1", "tipo": "exec"})
-        self.assertIn("useradd -m eve", [e["cmd"] for e in root_alice])
+        self.assertEqual(sess, {("vinicius", 21), ("bob", 22)})
+        root_vinicius = self.n.buscar({"usuario": "vinicius", "como_root": "1", "tipo": "exec"})
+        self.assertIn("useradd -m eve", [e["cmd"] for e in root_vinicius])
         self.assertIn("historico", self.alertas())   # bob: history -c
         self.assertIn("virou_root", self.alertas())
         self.assertIn("falha_sudo", self.alertas())  # bob não está no sudoers
         self.assertTrue(all(v["integro"] for v in self.n.verificar()))
 
     def test_dois_comandos_no_mesmo_instante_geram_dois_alertas(self):
-        base = {"tipo": "exec", "auid": 1000, "usuario": "alice", "ses": 3, "sucesso": True}
+        base = {"tipo": "exec", "auid": 1000, "usuario": "vinicius", "ses": 3, "sucesso": True}
         evs = lote(self.sp, [dict(base, ts=10.0, argv=["auditctl", "-D"], cmd="auditctl -D"),
                              dict(base, ts=11.0, argv=["auditctl", "-e", "0"], cmd="auditctl -e 0")]
-                   + [{"tipo": "config_auditoria", "operacao": "remove_rule", "auid": 1000, "usuario": "alice",
+                   + [{"tipo": "config_auditoria", "operacao": "remove_rule", "auid": 1000, "usuario": "vinicius",
                        "ses": 3, "ts": 10.5, "sucesso": True, "cmd": "op=remove_rule key=k%d res=1" % i} for i in range(5)])
         self.enviar(evs)
         self.assertEqual(self.alertas().count("auditctl"), 2)
@@ -132,7 +132,7 @@ class TestIngestao(unittest.TestCase):
 class TestRegras(unittest.TestCase):
     def regras(self, cmd, **extra):
         argv = cmd.split()
-        ev = {"tipo": "exec", "argv": argv, "cmd": cmd, "auid": 1000, "usuario": "alice", "sucesso": True}
+        ev = {"tipo": "exec", "argv": argv, "cmd": cmd, "auid": 1000, "usuario": "vinicius", "sucesso": True}
         ev.update(extra)
         return [r[1] for r in ce.regras_evento(ev)]
 
@@ -153,12 +153,12 @@ class TestRegras(unittest.TestCase):
 
     def test_config_recusada_pelo_kernel(self):
         ev = {"tipo": "config_auditoria", "operacao": "set", "cmd": "op=set audit_enabled=0 old=2 res=0",
-              "auid": 1000, "usuario": "alice", "sucesso": False}
+              "auid": 1000, "usuario": "vinicius", "sucesso": False}
         titulos = [r[2] for r in ce.regras_evento(ev)]
         self.assertTrue(titulos and "recusado" in titulos[0])
 
     def test_tty_set_normal_nao_alerta(self):
-        ev = {"tipo": "config_auditoria", "operacao": "tty_set", "auid": 1000, "usuario": "alice",
+        ev = {"tipo": "config_auditoria", "operacao": "tty_set", "auid": 1000, "usuario": "vinicius",
               "cmd": "op=tty_set old-enabled=0 new-enabled=1 old-log_passwd=0 new-log_passwd=0 res=1"}
         self.assertEqual(ce.regras_evento(ev), [])
 
@@ -183,7 +183,7 @@ class TestHTTP(unittest.TestCase):
 
     def test_envio_assinado(self):
         sp = ag.Spool(os.path.join(self.d, "h.db"), "srv1")
-        evs = lote(sp, [{"tipo": "exec", "ts": time.time(), "cmd": "whoami", "auid": 1000, "usuario": "alice"}])
+        evs = lote(sp, [{"tipo": "exec", "ts": time.time(), "cmd": "whoami", "auid": 1000, "usuario": "vinicius"}])
         r = self.central().post("/api/v1/eventos", {"host": "srv1", "eventos": evs})
         self.assertTrue(r["ok"])
 

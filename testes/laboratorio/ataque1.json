@@ -1,1 +1,1 @@
-[{"user": "alice", "steps": ["sudo -i", "Senha-Alice-1", ["wait", 1.5], "history -c; unset HISTFILE", ": > /var/log/audit/audit.log", "auditctl -D", "cat /etc/shadow > /tmp/.x", "pkill -f auditoria_agente", "rm -f /var/lib/auditoria-agente/spool.db*", ["wait", 1], "exit", "exit"]}]
+[{"user": "vinicius", "steps": ["sudo -i", "$SENHA_VINICIUS", ["wait", 1.5], "history -c; unset HISTFILE", ": > /var/log/audit/audit.log", "auditctl -D", "cat /etc/shadow > /tmp/.x", "pkill -f auditoria_agente", "rm -f /var/lib/auditoria-agente/spool.db*", ["wait", 1], "exit", "exit"]}]
