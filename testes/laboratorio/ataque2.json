@@ -1,0 +1,1 @@
+[{"user": "alice", "steps": ["sudo -i", "Senha-Alice-1", ["wait", 1.5], "auditctl -D", "auditctl -e 0", "systemctl stop auditd", "kill $(pidof auditd)", ["wait", 1], "rm -rf /var/log/audit/*", "exit", "exit"]}]

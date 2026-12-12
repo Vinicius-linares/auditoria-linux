@@ -1,0 +1,58 @@
+## Auditoria de atividade de usuários — regras do auditd
+## Instale em /etc/audit/rules.d/99-auditoria.rules e rode: augenrules --load
+##
+## Ideia central: todo processo criado a partir de um login humano carrega o
+## "auid" (login uid) e o "ses" (sessão). Esses dois valores NÃO mudam com
+## sudo, su, sudo -i ou setuid. Por isso, mesmo depois de virar root, cada
+## comando continua atribuído a quem fez o login.
+
+## Limpa regras antigas e aumenta o buffer do kernel
+-D
+-b 8192
+## Em caso de falha, só registra no kernel (1). Use 2 (panic) só se souber o que faz.
+-f 1
+## O loginuid não pode ser trocado depois de definido (nem pelo root)
+--loginuid-immutable
+
+## ---------- 1. Comandos e processos ----------
+## Toda execução de programa feita dentro de uma sessão de login humano
+## (auid definido). Daemons (auid "unset") ficam de fora para reduzir ruído.
+-a always,exit -F arch=b64 -S execve,execveat -F auid!=unset -k aud_exec
+-a always,exit -F arch=b32 -S execve,execveat -F auid!=unset -k aud_exec
+
+## ---------- 2. Proteção do próprio sistema de auditoria ----------
+-w /etc/audit/ -p wa -k aud_config
+-w /etc/libaudit.conf -p wa -k aud_config
+-w /usr/sbin/auditctl -p x -k aud_tools
+-w /usr/sbin/auditd -p x -k aud_tools
+-w /usr/sbin/augenrules -p x -k aud_tools
+-w /var/log/audit/ -p wa -k aud_logs
+-w /opt/auditoria-agente/ -p wa -k aud_agente
+-w /etc/auditoria-agente/ -p wa -k aud_agente
+-w /var/lib/auditoria-agente/ -p a -k aud_agente
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k aud_modulo
+-a always,exit -F arch=b64 -S bpf -F auid!=unset -k aud_bpf
+-a always,exit -F arch=b64 -S ptrace -F auid!=unset -k aud_ptrace
+
+## ---------- 3. Arquivos sensíveis ----------
+-w /etc/sudoers -p wa -k aud_privilegio
+-w /etc/sudoers.d/ -p wa -k aud_privilegio
+-w /etc/passwd -p wa -k aud_identidade
+-w /etc/shadow -p wa -k aud_identidade
+-w /etc/group -p wa -k aud_identidade
+-w /etc/gshadow -p wa -k aud_identidade
+-w /etc/ssh/sshd_config -p wa -k aud_ssh
+-w /etc/pam.d/ -p wa -k aud_pam
+
+## Persistência: serviços e tarefas agendadas. Processos iniciados pelo systemd ou
+## pelo cron não carregam o auid de quem os criou, então vigiamos onde são criados.
+-w /etc/systemd/system/ -p wa -k aud_persistencia
+-w /etc/cron.d/ -p wa -k aud_persistencia
+-w /etc/crontab -p wa -k aud_persistencia
+-w /var/spool/cron/ -p wa -k aud_persistencia
+-w /root/.ssh/ -p wa -k aud_persistencia
+
+## ---------- 4. Travar as regras (descomente em produção) ----------
+## Com -e 2 nenhuma regra pode ser alterada ou removida até o próximo boot,
+## nem pelo root. Um reboot fica registrado (novo boot_id) e gera alerta.
+## -e 2

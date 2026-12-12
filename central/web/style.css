@@ -1,0 +1,91 @@
+:root {
+  --fundo: #f5f6f8; --painel: #ffffff; --texto: #1d2430; --sutil: #6b7585; --borda: #e1e5eb;
+  --azul: #2457c5; --vermelho: #c62f2f; --laranja: #c27510; --verde: #1d8a4b; --roxo: #6b3fb5;
+  --term: #11161f; --term-texto: #d7e2f0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--fundo); color: var(--texto); }
+.oculto { display: none !important; }
+.sutil { color: var(--sutil); }
+.erro { color: var(--vermelho); min-height: 1.2em; }
+.bom { color: var(--verde); font-weight: 600; }
+.ruim { color: var(--vermelho); font-weight: 600; }
+.nowrap { white-space: nowrap; }
+code, pre, .cmd { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12.5px; }
+
+button { font: inherit; cursor: pointer; border: 1px solid var(--azul); background: var(--azul); color: #fff; border-radius: 6px; padding: 6px 14px; }
+button.discreto { background: transparent; color: var(--azul); border-color: var(--borda); }
+input, select { font: inherit; padding: 5px 8px; border: 1px solid var(--borda); border-radius: 6px; background: #fff; }
+
+#tela-login { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+.cartao { background: var(--painel); border: 1px solid var(--borda); border-radius: 10px; padding: 16px 18px; }
+.cartao.problema { border-color: var(--vermelho); }
+.login { width: 340px; display: flex; flex-direction: column; gap: 12px; }
+.login h1 { margin: 0; font-size: 22px; }
+.login label { display: flex; flex-direction: column; gap: 4px; }
+
+header { display: flex; align-items: center; gap: 24px; padding: 10px 24px; background: var(--texto); color: #fff; position: sticky; top: 0; z-index: 2; }
+header .marca { font-weight: 700; font-size: 16px; }
+header nav { display: flex; gap: 4px; flex: 1; }
+header nav button { background: transparent; border-color: transparent; color: #c5cfdd; }
+header nav button.ativa { background: rgba(255, 255, 255, .12); color: #fff; }
+header #sair { color: #c5cfdd; border-color: #3a4352; }
+.contador { background: var(--vermelho); color: #fff; border-radius: 10px; padding: 0 7px; font-size: 12px; margin-left: 4px; }
+
+.resumo { display: flex; gap: 12px; padding: 16px 24px 0; flex-wrap: wrap; }
+.resumo div { background: var(--painel); border: 1px solid var(--borda); border-radius: 10px; padding: 10px 16px; min-width: 170px; }
+.resumo b { display: block; font-size: 22px; }
+.resumo span { color: var(--sutil); font-size: 12.5px; }
+.resumo .alerta { border-color: var(--vermelho); }
+.resumo .alerta b { color: var(--vermelho); }
+
+main { padding: 16px 24px 40px; }
+.filtros { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; background: var(--painel); border: 1px solid var(--borda); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+.filtros label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--sutil); }
+.filtros label.largo input { width: 240px; }
+label.check { flex-direction: row !important; align-items: center; gap: 6px !important; color: var(--texto) !important; }
+
+table.dados { width: 100%; border-collapse: collapse; background: var(--painel); border: 1px solid var(--borda); border-radius: 10px; overflow: hidden; }
+table.dados th { text-align: left; font-weight: 600; font-size: 12.5px; color: var(--sutil); background: #fafbfc; padding: 8px 10px; border-bottom: 1px solid var(--borda); }
+table.dados td { padding: 6px 10px; border-bottom: 1px solid #f0f2f5; vertical-align: top; }
+table.dados td.cmd { word-break: break-all; }
+tr.clicavel { cursor: pointer; }
+tr.clicavel:hover { background: #f3f6fd; }
+tr.reconhecido { opacity: .55; }
+.vazio { color: var(--sutil); text-align: center; padding: 24px; }
+
+.tipo { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 10px; background: #eef1f5; color: #3b4555; white-space: nowrap; }
+.tipo.falha { background: #fde8e8; color: var(--vermelho); }
+.t-teclas { background: #e8eefc; color: var(--azul); }
+.t-sudo, .t-privilegio { background: #fff1dd; color: var(--laranja); }
+.t-config_auditoria, .t-daemon_auditoria, .t-anomalia { background: #fde8e8; color: var(--vermelho); }
+.t-login, .t-sessao_inicio, .t-sessao_fim { background: #e4f5ea; color: var(--verde); }
+.como { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.como.root { background: var(--vermelho); color: #fff; padding: 1px 6px; border-radius: 4px; }
+.como.outro { background: var(--roxo); color: #fff; padding: 1px 6px; border-radius: 4px; }
+.sev { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; color: #fff; text-transform: uppercase; letter-spacing: .02em; }
+.sev-alta { background: var(--vermelho); }
+.sev-media { background: var(--laranja); }
+.sev-info { background: #7b8798; }
+.faixa { padding: 8px 12px; border-radius: 8px; margin: 8px 0; color: #fff; }
+.faixa.sev-media { background: var(--laranja); }
+
+#sessao-cab h2 { margin: 0 0 10px; font-size: 18px; font-weight: 500; }
+.fatos { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 16px; margin-bottom: 8px; }
+.fatos span { display: block; font-size: 11.5px; color: var(--sutil); }
+.sub-abas { display: flex; gap: 6px; align-items: center; margin: 14px 0 10px; flex-wrap: wrap; }
+.sub-abas button { background: transparent; color: var(--texto); border-color: var(--borda); }
+.sub-abas button.ativa { background: var(--texto); color: #fff; border-color: var(--texto); }
+.sub-abas label { margin-left: auto; }
+.linha-tempo pre { margin: 0; white-space: pre-wrap; background: #f3f6fd; padding: 6px 8px; border-radius: 6px; }
+.cwd { display: block; color: var(--sutil); font-size: 11px; }
+.terminal { background: var(--term); color: var(--term-texto); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+.term-cab { background: #1c2430; color: #93a3b8; font-size: 12px; padding: 6px 12px; }
+.terminal pre { margin: 0; padding: 10px 14px; white-space: pre-wrap; }
+.prompt { color: #7fd18b; }
+.arvore, .arvore ul { list-style: none; padding-left: 18px; margin: 0; }
+.arvore li { padding: 2px 0; border-left: 1px dashed var(--borda); padding-left: 10px; }
+.grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-bottom: 14px; }
+.servidor h3 { margin: 0 0 10px; }
+.servidor .verificar { margin-top: 10px; }
+#verificacao .cartao { margin-bottom: 8px; }

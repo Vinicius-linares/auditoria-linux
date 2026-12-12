@@ -1,0 +1,21 @@
+[Unit]
+Description=Auditoria Linux - envio dos eventos para a central
+After=network-online.target auditd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/auditoria-agente/auditoria_agente.py enviador
+Restart=always
+RestartSec=5
+# Se alguém matar o processo, o systemd sobe de novo; a central alerta se o
+# pulso sumir por mais que "limite_sem_contato".
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/auditoria-agente
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

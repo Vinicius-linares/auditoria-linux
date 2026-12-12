@@ -1,0 +1,893 @@
+#!/usr/bin/env python3
+"""
+Central de auditoria de atividade de usuários Linux.
+
+- Recebe eventos dos agentes (HTTPS + HMAC por servidor) e confere a cadeia de hash.
+- Guarda tudo em SQLite.
+- Gera alertas (tentativas de desligar a auditoria, apagar logs, lacunas, servidor mudo...).
+- Serve um painel web e uma API para investigar por usuário, servidor, horário e sessão.
+
+Só biblioteca padrão do Python 3 (3.8+).
+
+Comandos:
+  iniciar          cria a configuração, o banco e define a senha do painel
+  servir           sobe a API e o painel
+  host-adicionar   cadastra um servidor e mostra a chave do agente
+  buscar           pesquisa eventos pela linha de comando
+  sessoes          lista sessões
+  sessao           mostra a linha do tempo de uma sessão
+  alertas          lista alertas
+  verificar        recalcula a cadeia de hash guardada e aponta adulterações
+"""
+import argparse
+import base64
+import configparser
+import datetime as dt
+import getpass
+import hashlib
+import hmac
+import http.server
+import json
+import logging
+import os
+import re
+import secrets
+import socketserver
+import sqlite3
+import ssl
+import sys
+import threading
+import time
+import urllib.parse
+
+VERSAO = "1.0.0"
+GENESIS = "0" * 64
+CONF_PADRAO = "/etc/auditoria-central/central.conf"
+AUID_VAZIO = 4294967295
+JANELA_RELOGIO = 300  # segundos de diferença aceitos no X-Timestamp
+log = logging.getLogger("auditoria-central")
+DIR_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+# --------------------------------------------------------------------------
+# Utilidades
+# --------------------------------------------------------------------------
+def canonico(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def hash_evento(ev):
+    sem = {k: v for k, v in ev.items() if k != "hash"}
+    return hashlib.sha256(canonico(sem).encode("utf-8")).hexdigest()
+
+
+def hash_senha(senha, sal=None, iteracoes=200_000):
+    sal = sal or secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac("sha256", senha.encode(), sal.encode(), iteracoes).hex()
+    return "pbkdf2$%d$%s$%s" % (iteracoes, sal, h)
+
+
+def conferir_senha(senha, guardado):
+    try:
+        _, it, sal, h = guardado.split("$")
+        return hmac.compare_digest(hash_senha(senha, sal, int(it)), guardado)
+    except (ValueError, AttributeError):
+        return False
+
+
+def para_ts(texto):
+    """Aceita epoch, '2026-12-12 10:00', '2026-12-12T10:00:00' ou '-2h' / '-30m' / '-7d'."""
+    if texto in (None, ""):
+        return None
+    texto = str(texto).strip()
+    m = re.match(r"^-?(\d+)([smhd])$", texto)
+    if m:
+        mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+        return time.time() - int(m.group(1)) * mult
+    try:
+        return float(texto)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try:
+            return dt.datetime.strptime(texto, fmt).timestamp()
+        except ValueError:
+            continue
+    raise ValueError("data inválida: %s" % texto)
+
+
+def hora(ts):
+    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "-"
+
+
+# --------------------------------------------------------------------------
+# Banco
+# --------------------------------------------------------------------------
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS hosts (
+  nome TEXT PRIMARY KEY, chave TEXT NOT NULL, criado REAL,
+  ultimo_contato REAL, ultimo_pulso TEXT, epoca TEXT, ultimo_seq INTEGER DEFAULT 0,
+  ultimo_hash TEXT, boot_id TEXT, condicoes TEXT DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS eventos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  host TEXT NOT NULL, epoca TEXT NOT NULL, seq INTEGER NOT NULL, ts REAL NOT NULL,
+  tipo TEXT NOT NULL, boot_id TEXT, ses INTEGER, auid INTEGER, usuario TEXT,
+  uid INTEGER, usuario_real TEXT, euid INTEGER, usuario_efetivo TEXT,
+  pid INTEGER, ppid INTEGER, tty TEXT, exe TEXT, comm TEXT, cwd TEXT, cmd TEXT,
+  sucesso INTEGER, chave TEXT, dados TEXT NOT NULL, hash TEXT NOT NULL, hash_anterior TEXT,
+  recebido REAL, UNIQUE(host, epoca, seq)
+);
+CREATE INDEX IF NOT EXISTS ix_ev_ts ON eventos(ts);
+CREATE INDEX IF NOT EXISTS ix_ev_host_ts ON eventos(host, ts);
+CREATE INDEX IF NOT EXISTS ix_ev_user_ts ON eventos(usuario, ts);
+CREATE INDEX IF NOT EXISTS ix_ev_sessao ON eventos(host, boot_id, ses, ts);
+CREATE INDEX IF NOT EXISTS ix_ev_tipo ON eventos(tipo, ts);
+CREATE TABLE IF NOT EXISTS alertas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, host TEXT, severidade TEXT NOT NULL,
+  regra TEXT NOT NULL, titulo TEXT NOT NULL, detalhe TEXT, evento_id INTEGER,
+  usuario TEXT, boot_id TEXT, ses INTEGER, reconhecido INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_al_ts ON alertas(ts);
+"""
+
+
+class Banco:
+    def __init__(self, caminho):
+        d = os.path.dirname(caminho)
+        if d:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        self.caminho = caminho
+        self.local = threading.local()
+        self.escrita = threading.Lock()
+        self.con().executescript(ESQUEMA)
+
+    def con(self):
+        c = getattr(self.local, "c", None)
+        if c is None:
+            c = sqlite3.connect(self.caminho, timeout=30, isolation_level=None)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA busy_timeout=30000")
+            self.local.c = c
+        return c
+
+    def q(self, sql, args=()):
+        return [dict(r) for r in self.con().execute(sql, args).fetchall()]
+
+    def um(self, sql, args=()):
+        r = self.con().execute(sql, args).fetchone()
+        return dict(r) if r else None
+
+
+# --------------------------------------------------------------------------
+# Regras de detecção
+# --------------------------------------------------------------------------
+RE_AUD_LOG = re.compile(r"/var/log/audit|/etc/audit|/var/lib/auditoria-agente|/etc/auditoria-agente|/opt/auditoria-agente")
+RE_HIST = re.compile(r"history\s+-c|unset\s+HISTFILE|HISTFILE=/dev/null|HISTSIZE=0|set\s+\+o\s+history|rm\s+[^\n]*\.bash_history|>\s*~?/?[^\n]*\.bash_history")
+
+
+def regras_evento(ev):
+    """Devolve lista de (severidade, regra, título) para um evento recebido."""
+    a = []
+    tipo, cmd = ev.get("tipo"), ev.get("cmd") or ""
+    argv = ev.get("argv") or []
+    prog = os.path.basename(argv[0]) if argv else os.path.basename(ev.get("exe") or "")
+    humano = ev.get("auid") not in (None, AUID_VAZIO, -1)
+    quem = ev.get("usuario") or "?"
+    if quem == "unset":
+        quem = "o sistema (sem login)"
+    if tipo == "exec" and ev.get("sucesso", True):
+        args = " ".join(argv[1:])
+        if prog == "auditctl" and re.search(r"(^|\s)(-D|-d|-W|-e\s*0|--reset-lost|-a\s+never|-A\s+never)", args):
+            a.append(("alta", "auditctl", "%s tentou alterar ou desligar regras da auditoria: %s" % (quem, cmd)))
+        if prog in ("systemctl", "service", "chkconfig", "update-rc.d") and re.search(r"audit|auditoria", args) \
+                and re.search(r"stop|disable|mask|kill|restart|off|remove", args):
+            a.append(("alta", "servico_auditoria", "%s mexeu no serviço de auditoria: %s" % (quem, cmd)))
+        if prog in ("kill", "pkill", "killall") and re.search(r"audit|auditoria", args):
+            a.append(("alta", "matar_auditoria", "%s tentou matar o processo de auditoria: %s" % (quem, cmd)))
+        if prog in ("rm", "shred", "truncate", "mv", "dd", "tee", "cp", "sed", "chattr", "unlink", "find", "vi", "vim", "nano") \
+                and RE_AUD_LOG.search(args):
+            a.append(("alta", "logs_auditoria", "%s mexeu em arquivos da auditoria: %s" % (quem, cmd)))
+        if prog in ("insmod", "rmmod", "modprobe") and humano:
+            a.append(("alta", "modulo_kernel", "%s carregou/removeu módulo do kernel: %s" % (quem, cmd)))
+        if prog in ("usermod", "passwd", "chpasswd", "visudo", "gpasswd", "chage") and humano:
+            a.append(("media", "contas", "%s alterou contas ou permissões: %s" % (quem, cmd)))
+        if prog == "systemd-run" and humano:
+            a.append(("media", "fora_da_sessao", "%s iniciou processo fora da sessão (systemd-run): %s" % (quem, cmd)))
+    elif tipo == "teclas" and RE_HIST.search(ev.get("teclas") or ""):
+        a.append(("media", "historico", "%s tentou apagar ou esconder o histórico do shell" % quem))
+    elif tipo == "arquivo" and humano:
+        ch = ev.get("chave") or ""
+        if ch in ("aud_config", "aud_logs", "aud_agente"):
+            a.append(("alta", "arquivos_auditoria", "%s alterou arquivos da auditoria: %s" % (quem, cmd)))
+        elif ch in ("aud_privilegio", "aud_pam", "aud_ssh", "aud_persistencia"):
+            a.append(("media", ch, "%s alterou configuração sensível: %s" % (quem, cmd)))
+    elif tipo == "syscall" and humano and ev.get("chave") in ("aud_modulo", "aud_bpf"):
+        a.append(("alta", ev["chave"], "%s usou %s (%s)" % (quem, ev.get("syscall"), ev.get("comm"))))
+    elif tipo == "config_auditoria":
+        op = ev.get("operacao") or ""
+        if op == "tty_set":  # o pam_tty_audit liga/desliga a captura de teclas em todo login
+            if "new-log_passwd=1" in cmd:
+                a.append(("media", "tty_senhas", "Captura de teclas passou a gravar senhas (log_passwd)"))
+        elif humano:
+            if ev.get("sucesso") is False:
+                a.append(("alta", "config_auditoria", "%s tentou mudar a configuração do auditd (recusado): %s" % (quem, cmd)))
+            else:
+                a.append(("alta", "config_auditoria", "%s mudou a configuração do auditd: %s" % (quem, cmd)))
+        elif re.search(r"(^|\s)enabled=0", cmd):
+            a.append(("alta", "config_auditoria", "Auditoria do kernel desligada: %s" % cmd))
+        elif op == "remove_rule":  # recarga de regras pelo sistema (boot, augenrules)
+            a.append(("media", "regras_recarregadas", "Regras do auditd recarregadas pelo sistema: %s" % cmd))
+    elif tipo == "daemon_auditoria" and ev.get("operacao") in ("DAEMON_END", "DAEMON_ABORT"):
+        a.append(("alta", "auditd_parou", "auditd foi encerrado (%s)" % ev.get("operacao")))
+    elif tipo == "servico" and ev.get("operacao") == "SERVICE_STOP" and "audit" in (ev.get("unidade") or ""):
+        a.append(("alta", "auditd_parou", "Serviço %s foi parado" % ev.get("unidade")))
+    elif tipo == "anomalia":
+        a.append(("alta", "anomalia", "Anomalia: %s" % cmd))
+    elif tipo in ("autenticacao", "sudo", "login") and ev.get("sucesso") is False:
+        a.append(("media", "falha_" + tipo, "Falha de %s: %s (usuário %s)" % (tipo, cmd, quem)))
+    elif tipo == "privilegio" and ev.get("conta_destino") == "root":
+        a.append(("info", "virou_root", "%s virou root com %s" % (quem, ev.get("programa"))))
+    elif tipo == "sudo" and ev.get("sucesso"):
+        a.append(("info", "sudo", "%s usou sudo: %s" % (quem, cmd)))
+    elif tipo == "conta":
+        a.append(("media", "contas", "Conta alterada: %s (por %s)" % (cmd, quem)))
+    return a
+
+
+# --------------------------------------------------------------------------
+# Núcleo: ingestão, pulsos, vigia
+# --------------------------------------------------------------------------
+class Erro(Exception):
+    def __init__(self, codigo, msg):
+        super().__init__(msg)
+        self.codigo = codigo
+
+
+class Nucleo:
+    def __init__(self, conf):
+        self.conf = conf
+        self.db = Banco(conf["banco"])
+
+    # ---- alertas ----
+    def alertar(self, sev, regra, titulo, host=None, detalhe=None, ev=None, evento_id=None):
+        ev = ev or {}
+        self.db.con().execute(
+            "INSERT INTO alertas(ts, host, severidade, regra, titulo, detalhe, evento_id, usuario, boot_id, ses) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (ev.get("ts") or time.time(), host or ev.get("host"), sev, regra, titulo, detalhe, evento_id,
+             ev.get("usuario"), ev.get("boot_id"), ev.get("ses")))
+        if sev == "alta":
+            log.warning("ALERTA [%s] %s: %s", host or ev.get("host"), regra, titulo)
+
+    def _condicao(self, host, nome, ativa, sev, titulo, resolvido=None):
+        """Gera alerta só quando a condição muda (evita repetir a cada pulso)."""
+        h = self.db.um("SELECT condicoes FROM hosts WHERE nome=?", (host,))
+        cond = json.loads(h["condicoes"] or "{}") if h else {}
+        if ativa and not cond.get(nome):
+            self.alertar(sev, nome, titulo, host=host)
+        elif not ativa and cond.get(nome) and resolvido:
+            self.alertar("info", nome + "_ok", resolvido, host=host)
+        cond[nome] = bool(ativa)
+        self.db.con().execute("UPDATE hosts SET condicoes=? WHERE nome=?", (json.dumps(cond), host))
+
+    # ---- autenticação dos agentes ----
+    def autenticar(self, cab, corpo):
+        host, ts, ass = cab.get("X-Host"), cab.get("X-Timestamp"), cab.get("X-Assinatura")
+        if not host or not ts or not ass:
+            raise Erro(401, "cabeçalhos de assinatura ausentes")
+        h = self.db.um("SELECT * FROM hosts WHERE nome=?", (host,))
+        if not h:
+            raise Erro(401, "servidor não cadastrado")
+        try:
+            if abs(time.time() - int(ts)) > JANELA_RELOGIO:
+                raise Erro(401, "relógio fora da janela (sincronize NTP)")
+        except ValueError:
+            raise Erro(401, "timestamp inválido")
+        esperado = hmac.new(h["chave"].encode(), ts.encode() + b"\n" + host.encode() + b"\n" + corpo, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(esperado, ass):
+            self.alertar("alta", "assinatura_invalida", "Envio com assinatura inválida em nome de %s" % host, host=host)
+            raise Erro(401, "assinatura inválida")
+        return h
+
+    # ---- eventos ----
+    def receber_eventos(self, host_row, dados):
+        host = host_row["nome"]
+        eventos = dados.get("eventos") or []
+        if dados.get("host") != host:
+            raise Erro(400, "host do corpo difere do cabeçalho")
+        for ev in eventos:  # confere tudo antes de gravar qualquer coisa
+            if ev.get("host") != host or hash_evento(ev) != ev.get("hash"):
+                self.alertar("alta", "lote_adulterado", "Lote de %s com evento adulterado (seq %s)" % (host, ev.get("seq")), host=host)
+                raise Erro(400, "hash do evento não confere (seq %s)" % ev.get("seq"))
+        with self.db.escrita:
+            c = self.db.con()
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                h = self.db.um("SELECT * FROM hosts WHERE nome=?", (host,))
+                epoca, ult_seq, ult_hash = h["epoca"], h["ultimo_seq"] or 0, h["ultimo_hash"]
+                novos = []
+                for ev in sorted(eventos, key=lambda e: e["seq"]):
+                    seq = int(ev["seq"])
+                    if ev["epoca"] != epoca:
+                        if epoca is not None:
+                            self.alertar("media" if seq == 1 else "alta", "epoca_nova",
+                                         "Agente de %s recomeçou a numeração (spool novo ou apagado). Último seq anterior: %s" % (host, ult_seq), host=host)
+                        if seq != 1 or ev["hash_anterior"] != GENESIS:
+                            existe = self.db.um("SELECT 1 FROM eventos WHERE host=? AND epoca=? LIMIT 1", (host, ev["epoca"]))
+                            if not existe and epoca is not None:
+                                self.alertar("alta", "lacuna", "%s: nova numeração começa no seq %s (eventos anteriores não chegaram)" % (host, seq), host=host)
+                        epoca, ult_seq, ult_hash = ev["epoca"], seq - 1, ev["hash_anterior"]
+                    if seq <= ult_seq:
+                        ant = self.db.um("SELECT hash FROM eventos WHERE host=? AND epoca=? AND seq=?", (host, epoca, seq))
+                        if ant and ant["hash"] != ev["hash"]:
+                            self.alertar("alta", "conflito", "%s reenviou o seq %s com conteúdo diferente" % (host, seq), host=host)
+                        continue  # reenvio idêntico: ignora
+                    if seq > ult_seq + 1:
+                        self.alertar("alta", "lacuna", "%s: faltam %d eventos (seq %d a %d). Spool apagado ou adulterado?"
+                                     % (host, seq - ult_seq - 1, ult_seq + 1, seq - 1), host=host)
+                    elif ult_hash is not None and ev["hash_anterior"] != ult_hash:
+                        self.alertar("alta", "cadeia_quebrada", "%s: cadeia de hash quebrada no seq %d" % (host, seq), host=host)
+                    cur = c.execute(
+                        """INSERT INTO eventos(host, epoca, seq, ts, tipo, boot_id, ses, auid, usuario, uid, usuario_real, euid,
+                           usuario_efetivo, pid, ppid, tty, exe, comm, cwd, cmd, sucesso, chave, dados, hash, hash_anterior, recebido)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (host, epoca, seq, ev["ts"], ev.get("tipo", "?"), ev.get("boot_id"), ev.get("ses"), ev.get("auid"),
+                         ev.get("usuario"), ev.get("uid"), ev.get("usuario_real"), ev.get("euid"), ev.get("usuario_efetivo"),
+                         ev.get("pid"), ev.get("ppid"), ev.get("tty"), ev.get("exe"), ev.get("comm"), ev.get("cwd"),
+                         ev.get("cmd"), None if ev.get("sucesso") is None else int(bool(ev.get("sucesso"))), ev.get("chave"),
+                         canonico(ev), ev["hash"], ev.get("hash_anterior"), time.time()))
+                    novos.append((cur.lastrowid, ev))
+                    ult_seq, ult_hash = seq, ev["hash"]
+                c.execute("UPDATE hosts SET epoca=?, ultimo_seq=?, ultimo_hash=?, ultimo_contato=? WHERE nome=?",
+                          (epoca, ult_seq, ult_hash, time.time(), host))
+                ja = set()
+                for eid, ev in novos:
+                    for sev, regra, titulo in regras_evento(ev):
+                        chave = (regra, ev.get("ses"), int(ev["ts"] // 10))
+                        if chave in ja:  # um mesmo ato costuma gerar vários registros
+                            continue
+                        ja.add(chave)
+                        self.alertar(sev, regra, titulo, host=host, ev=ev, evento_id=eid)
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+        return {"ok": True, "ultimo_seq": ult_seq, "gravados": len(novos)}
+
+    # ---- pulsos ----
+    def receber_pulso(self, host_row, p):
+        host = host_row["nome"]
+        ant = json.loads(host_row["ultimo_pulso"] or "{}")
+        aud, aud_ant = p.get("auditd") or {}, ant.get("auditd") or {}
+        with self.db.escrita:
+            c = self.db.con()
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                c.execute("UPDATE hosts SET ultimo_contato=?, ultimo_pulso=?, boot_id=? WHERE nome=?",
+                          (time.time(), canonico(p), p.get("boot_id"), host))
+                if host_row["boot_id"] and p.get("boot_id") and p["boot_id"] != host_row["boot_id"]:
+                    self.alertar("media", "reboot", "%s foi reiniciado (novo boot)" % host, host=host)
+                self._condicao(host, "auditd_parado", not aud.get("ativo"), "alta",
+                               "auditd não está rodando em %s" % host, "auditd voltou a rodar em %s" % host)
+                self._condicao(host, "auditoria_desligada", aud.get("enabled") == 0, "alta",
+                               "Auditoria do kernel desligada em %s (enabled=0)" % host, "Auditoria religada em %s" % host)
+                self._condicao(host, "coletor_parado", (p.get("coletor_idade") or 0) > 3 * 30, "alta",
+                               "Coletor do agente parado em %s há %ss" % (host, p.get("coletor_idade")),
+                               "Coletor voltou em %s" % host)
+                self._condicao(host, "sem_regras", aud.get("ativo") and (aud.get("regras") or 0) < 3, "alta",
+                               "%s está com %s regras de auditoria carregadas" % (host, aud.get("regras")),
+                               "Regras de auditoria recarregadas em %s" % host)
+                if aud_ant.get("regras") and aud.get("regras") is not None and aud["regras"] < aud_ant["regras"] \
+                        and p.get("boot_id") == ant.get("boot_id"):
+                    self.alertar("alta", "regras_removidas", "%s: regras de auditoria caíram de %s para %s"
+                                 % (host, aud_ant["regras"], aud["regras"]), host=host)
+                if aud_ant.get("perdidos") is not None and (aud.get("perdidos") or 0) > aud_ant["perdidos"]:
+                    self.alertar("media", "eventos_perdidos", "%s: kernel perdeu %d eventos (backlog cheio?)"
+                                 % (host, aud["perdidos"] - aud_ant["perdidos"]), host=host)
+                if aud_ant.get("imutavel") and not aud.get("imutavel") and p.get("boot_id") == ant.get("boot_id"):
+                    self.alertar("alta", "imutavel", "%s: regras deixaram de estar travadas (-e 2) sem reboot" % host, host=host)
+                self._condicao(host, "sem_contato", False, "alta", "", "%s voltou a se comunicar" % host)
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+        return {"ok": True}
+
+    def vigiar(self):
+        """Thread: alerta quando um servidor para de mandar pulsos."""
+        limite = self.conf["limite_sem_contato"]
+        while True:
+            time.sleep(15)
+            try:
+                with self.db.escrita:
+                    for h in self.db.q("SELECT nome, ultimo_contato FROM hosts WHERE ultimo_contato IS NOT NULL"):
+                        mudo = time.time() - h["ultimo_contato"] > limite
+                        if mudo:
+                            self._condicao(h["nome"], "sem_contato", True, "alta",
+                                           "%s sem contato há mais de %ds (agente parado, rede ou servidor desligado)" % (h["nome"], limite))
+                    dias = self.conf["retencao_dias"]
+                    if dias:
+                        self.db.con().execute("DELETE FROM eventos WHERE ts < ?", (time.time() - dias * 86400,))
+            except Exception:
+                log.exception("falha no vigia")
+
+    # ---- consultas ----
+    def buscar(self, f, limite=200):
+        where, args = ["1=1"], []
+        if f.get("usuario"):
+            where.append("(usuario = ? OR usuario_efetivo = ? OR usuario_real = ?)")
+            args += [f["usuario"]] * 3
+        if f.get("login"):
+            where.append("usuario = ?")
+            args.append(f["login"])
+        if f.get("host"):
+            where.append("host = ?")
+            args.append(f["host"])
+        if f.get("tipo"):
+            tipos = [t for t in str(f["tipo"]).split(",") if t]
+            where.append("tipo IN (%s)" % ",".join("?" * len(tipos)))
+            args += tipos
+        if f.get("desde"):
+            where.append("ts >= ?")
+            args.append(para_ts(f["desde"]))
+        if f.get("ate"):
+            where.append("ts <= ?")
+            args.append(para_ts(f["ate"]))
+        if f.get("texto"):
+            where.append("(cmd LIKE ? OR cwd LIKE ? OR exe LIKE ?)")
+            args += ["%" + f["texto"] + "%"] * 3
+        if f.get("ses") not in (None, ""):
+            where.append("ses = ?")
+            args.append(int(f["ses"]))
+        if f.get("boot"):
+            where.append("boot_id = ?")
+            args.append(f["boot"])
+        if f.get("como_root") in ("1", 1, True, "true"):
+            where.append("(euid = 0 OR uid = 0) AND auid IS NOT NULL AND auid NOT IN (0, %d)" % AUID_VAZIO)
+        if f.get("humano") in ("1", 1, True, "true"):
+            where.append("auid IS NOT NULL AND auid != %d" % AUID_VAZIO)
+        if f.get("antes_id"):
+            where.append("id < ?")
+            args.append(int(f["antes_id"]))
+        sql = ("SELECT id, host, ts, tipo, boot_id, ses, auid, usuario, uid, usuario_real, euid, usuario_efetivo, pid, ppid, "
+               "tty, exe, comm, cwd, cmd, sucesso, chave FROM eventos WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where))
+        return self.db.q(sql, args + [min(int(limite), 5000)])
+
+    def sessoes(self, f, limite=200):
+        where, args = ["ses IS NOT NULL AND ses != %d" % AUID_VAZIO], []
+        for campo in ("host", "usuario"):
+            if f.get(campo):
+                where.append("%s = ?" % campo)
+                args.append(f[campo])
+        if f.get("desde"):
+            where.append("ts >= ?")
+            args.append(para_ts(f["desde"]))
+        if f.get("ate"):
+            where.append("ts <= ?")
+            args.append(para_ts(f["ate"]))
+        sql = """SELECT host, boot_id, ses, MIN(ts) AS inicio, MAX(ts) AS fim,
+                   MAX(CASE WHEN auid != %d THEN usuario END) AS usuario,
+                   SUM(tipo='exec') AS processos, SUM(tipo='teclas') AS blocos_teclas,
+                   SUM(tipo='exec' AND euid=0) AS como_root,
+                   SUM(tipo IN ('privilegio','sudo')) AS elevacoes,
+                   MAX(CASE WHEN tipo IN ('login','sessao_inicio') THEN json_extract(dados,'$.origem') END) AS origem,
+                   MAX(tty) AS tty,
+                   SUM(tipo='sessao_fim') AS encerrada
+                 FROM eventos WHERE %s GROUP BY host, boot_id, ses ORDER BY inicio DESC LIMIT ?""" % (AUID_VAZIO, " AND ".join(where))
+        linhas = self.db.q(sql, args + [int(limite)])
+        if linhas:
+            alertas = self.db.q("SELECT host, boot_id, ses, COUNT(*) n FROM alertas WHERE severidade IN ('alta','media') "
+                                "AND ses IS NOT NULL GROUP BY host, boot_id, ses")
+            idx = {(a["host"], a["boot_id"], a["ses"]): a["n"] for a in alertas}
+            for l in linhas:
+                l["alertas"] = idx.get((l["host"], l["boot_id"], l["ses"]), 0)
+        return linhas
+
+    def sessao(self, host, ses, boot=None):
+        if not boot:
+            r = self.db.um("SELECT boot_id FROM eventos WHERE host=? AND ses=? ORDER BY ts DESC LIMIT 1", (host, int(ses)))
+            boot = r["boot_id"] if r else None
+        evs = self.db.q("SELECT id, ts, tipo, auid, usuario, uid, usuario_real, euid, usuario_efetivo, pid, ppid, tty, exe, comm, "
+                        "cwd, cmd, sucesso, chave, dados FROM eventos WHERE host=? AND boot_id=? AND ses=? ORDER BY ts, seq",
+                        (host, boot, int(ses)))
+        for e in evs:
+            d = json.loads(e.pop("dados"))
+            for k in ("teclas", "argv", "origem", "conta_destino", "programa", "caminhos", "processo", "operacao"):
+                if k in d:
+                    e[k] = d[k]
+        alertas = self.db.q("SELECT * FROM alertas WHERE host=? AND boot_id=? AND ses=? ORDER BY ts", (host, boot, int(ses)))
+        return {"host": host, "boot_id": boot, "ses": int(ses), "eventos": evs, "alertas": alertas}
+
+    def alertas(self, f, limite=300):
+        where, args = ["1=1"], []
+        if f.get("severidade"):
+            sv = f["severidade"].split(",")
+            where.append("severidade IN (%s)" % ",".join("?" * len(sv)))
+            args += sv
+        if f.get("host"):
+            where.append("host = ?")
+            args.append(f["host"])
+        if f.get("pendentes") in ("1", True):
+            where.append("reconhecido = 0")
+        if f.get("desde"):
+            where.append("ts >= ?")
+            args.append(para_ts(f["desde"]))
+        return self.db.q("SELECT * FROM alertas WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where), args + [int(limite)])
+
+    def hosts(self):
+        out = []
+        for h in self.db.q("SELECT nome, criado, ultimo_contato, ultimo_pulso, epoca, ultimo_seq, boot_id, condicoes FROM hosts ORDER BY nome"):
+            h["ultimo_pulso"] = json.loads(h["ultimo_pulso"] or "{}")
+            h["condicoes"] = [k for k, v in json.loads(h["condicoes"] or "{}").items() if v]
+            h["sem_contato_s"] = round(time.time() - h["ultimo_contato"]) if h["ultimo_contato"] else None
+            h["eventos"] = self.db.um("SELECT COUNT(*) n FROM eventos WHERE host=?", (h["nome"],))["n"]
+            out.append(h)
+        return out
+
+    def verificar(self, host=None):
+        """Recalcula o hash de cada evento guardado e a ligação com o anterior."""
+        rel = []
+        hosts = [host] if host else [h["nome"] for h in self.db.q("SELECT nome FROM hosts")]
+        for nome in hosts:
+            for ep in self.db.q("SELECT DISTINCT epoca FROM eventos WHERE host=?", (nome,)):
+                ant_seq, ant_hash, total, problemas = None, None, 0, []
+                for r in self.db.con().execute("SELECT id, seq, dados, hash, hash_anterior FROM eventos WHERE host=? AND epoca=? ORDER BY seq",
+                                               (nome, ep["epoca"])):
+                    total += 1
+                    ev = json.loads(r["dados"])
+                    if hash_evento(ev) != r["hash"] or ev.get("hash") != r["hash"]:
+                        problemas.append("seq %d: conteúdo alterado no banco (id %d)" % (r["seq"], r["id"]))
+                    if ant_seq is not None:
+                        if r["seq"] != ant_seq + 1:
+                            problemas.append("lacuna entre seq %d e %d" % (ant_seq, r["seq"]))
+                        elif r["hash_anterior"] != ant_hash:
+                            problemas.append("seq %d não aponta para o hash do seq %d" % (r["seq"], ant_seq))
+                    ant_seq, ant_hash = r["seq"], r["hash"]
+                rel.append({"host": nome, "epoca": ep["epoca"], "eventos": total, "integro": not problemas, "problemas": problemas[:50]})
+        return rel
+
+    def resumo(self):
+        dia = time.time() - 86400
+        return {
+            "hosts": self.db.um("SELECT COUNT(*) n FROM hosts")["n"],
+            "eventos_24h": self.db.um("SELECT COUNT(*) n FROM eventos WHERE ts>=?", (dia,))["n"],
+            "comandos_root_24h": self.db.um("SELECT COUNT(*) n FROM eventos WHERE ts>=? AND tipo='exec' AND euid=0 AND auid NOT IN (0, ?)", (dia, AUID_VAZIO))["n"],
+            "alertas_pendentes": self.db.um("SELECT COUNT(*) n FROM alertas WHERE reconhecido=0 AND severidade='alta'")["n"],
+            "usuarios": [r["usuario"] for r in self.db.q("SELECT DISTINCT usuario FROM eventos WHERE usuario IS NOT NULL AND usuario != 'unset' ORDER BY usuario")],
+            "servidores": [r["nome"] for r in self.db.q("SELECT nome FROM hosts ORDER BY nome")],
+        }
+
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+TIPOS_MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+              ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
+
+
+class Manipulador(http.server.BaseHTTPRequestHandler):
+    nucleo = None
+    server_version = "auditoria-central/" + VERSAO
+    sys_version = ""
+    tentativas = {}
+
+    def log_message(self, fmt, *args):
+        log.debug("%s %s", self.client_address[0], fmt % args)
+
+    def _json(self, obj, codigo=200, extra=None):
+        corpo = json.dumps(obj, ensure_ascii=False, default=str).encode()
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.send_header("Cache-Control", "no-store")
+        self._seguranca()
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def _seguranca(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:")
+
+    def _corpo(self, maximo=20 * 1024 * 1024):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > maximo:
+            raise Erro(413, "corpo grande demais")
+        return self.rfile.read(n) if n else b""
+
+    # ---- sessão do painel ----
+    def _token(self, usuario):
+        conf = self.nucleo.conf
+        dados = base64.urlsafe_b64encode(canonico({"u": usuario, "exp": int(time.time()) + 12 * 3600}).encode()).decode()
+        ass = hmac.new(conf["segredo_sessao"].encode(), dados.encode(), hashlib.sha256).hexdigest()
+        return dados + "." + ass
+
+    def _logado(self):
+        ck = self.headers.get("Cookie") or ""
+        m = re.search(r"(?:^|;\s*)aud_sessao=([^;]+)", ck)
+        if not m or "." not in m.group(1):
+            return None
+        dados, ass = m.group(1).rsplit(".", 1)
+        esperado = hmac.new(self.nucleo.conf["segredo_sessao"].encode(), dados.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(esperado, ass):
+            return None
+        try:
+            info = json.loads(base64.urlsafe_b64decode(dados.encode()))
+        except ValueError:
+            return None
+        return info["u"] if info.get("exp", 0) > time.time() else None
+
+    def _cookie(self, valor, idade):
+        seguro = "; Secure" if self.nucleo.conf.get("tls") else ""
+        return "aud_sessao=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s" % (valor, idade, seguro)
+
+    # ---- roteamento ----
+    def do_POST(self):
+        try:
+            rota = urllib.parse.urlparse(self.path).path
+            corpo = self._corpo()
+            if rota in ("/api/v1/eventos", "/api/v1/pulso"):
+                h = self.nucleo.autenticar(self.headers, corpo)
+                dados = json.loads(corpo.decode("utf-8"))
+                if rota.endswith("eventos"):
+                    return self._json(self.nucleo.receber_eventos(h, dados))
+                return self._json(self.nucleo.receber_pulso(h, dados))
+            if rota == "/api/v1/login":
+                ip = self.client_address[0]
+                falhas = [t for t in self.tentativas.get(ip, []) if time.time() - t < 300]
+                if len(falhas) >= 10:
+                    return self._json({"erro": "muitas tentativas; espere alguns minutos"}, 429)
+                d = json.loads(corpo.decode() or "{}")
+                conf = self.nucleo.conf
+                if d.get("usuario") == conf["usuario"] and conferir_senha(d.get("senha", ""), conf["senha_hash"]):
+                    self.tentativas.pop(ip, None)
+                    return self._json({"ok": True}, extra={"Set-Cookie": self._cookie(self._token(d["usuario"]), 12 * 3600)})
+                falhas.append(time.time())
+                self.tentativas[ip] = falhas
+                time.sleep(1)
+                return self._json({"erro": "usuário ou senha incorretos"}, 401)
+            if rota == "/api/v1/logout":
+                return self._json({"ok": True}, extra={"Set-Cookie": self._cookie("", 0)})
+            m = re.match(r"^/api/v1/alertas/(\d+)/reconhecer$", rota)
+            if m:
+                if not self._logado():
+                    return self._json({"erro": "faça login"}, 401)
+                if self.headers.get("X-Requested-With") != "painel":
+                    return self._json({"erro": "requisição recusada"}, 403)
+                with self.nucleo.db.escrita:
+                    self.nucleo.db.con().execute("UPDATE alertas SET reconhecido=1 WHERE id=?", (int(m.group(1)),))
+                return self._json({"ok": True})
+            self._json({"erro": "não encontrado"}, 404)
+        except Erro as e:
+            self._json({"erro": str(e)}, e.codigo)
+        except (ValueError, KeyError, TypeError) as e:
+            self._json({"erro": "requisição inválida: %s" % e}, 400)
+        except Exception:
+            log.exception("erro no POST %s", self.path)
+            self._json({"erro": "erro interno"}, 500)
+
+    def do_GET(self):
+        try:
+            u = urllib.parse.urlparse(self.path)
+            q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
+            if u.path == "/saude":
+                return self._json({"ok": True, "versao": VERSAO})
+            if u.path.startswith("/api/"):
+                if not self._logado():
+                    return self._json({"erro": "faça login"}, 401)
+                n = self.nucleo
+                rotas = {
+                    "/api/v1/eventos": lambda: n.buscar(q, q.get("limite", 200)),
+                    "/api/v1/sessoes": lambda: n.sessoes(q, q.get("limite", 200)),
+                    "/api/v1/sessao": lambda: n.sessao(q["host"], q["ses"], q.get("boot")),
+                    "/api/v1/alertas": lambda: n.alertas(q, q.get("limite", 300)),
+                    "/api/v1/hosts": n.hosts,
+                    "/api/v1/verificar": lambda: n.verificar(q.get("host")),
+                    "/api/v1/resumo": n.resumo,
+                    "/api/v1/eu": lambda: {"usuario": self._logado()},
+                }
+                if u.path in rotas:
+                    return self._json(rotas[u.path]())
+                return self._json({"erro": "não encontrado"}, 404)
+            arquivo = "index.html" if u.path in ("/", "/index.html") else u.path.lstrip("/")
+            if "/" in arquivo or ".." in arquivo:
+                return self._json({"erro": "não encontrado"}, 404)
+            caminho = os.path.join(DIR_WEB, arquivo)
+            if not os.path.isfile(caminho):
+                return self._json({"erro": "não encontrado"}, 404)
+            with open(caminho, "rb") as f:
+                corpo = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", TIPOS_MIME.get(os.path.splitext(arquivo)[1], "application/octet-stream"))
+            self.send_header("Content-Length", str(len(corpo)))
+            self._seguranca()
+            self.end_headers()
+            self.wfile.write(corpo)
+        except (ValueError, KeyError) as e:
+            self._json({"erro": "parâmetro inválido: %s" % e}, 400)
+        except Exception:
+            log.exception("erro no GET %s", self.path)
+            self._json({"erro": "erro interno"}, 500)
+
+
+class Servidor(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+# --------------------------------------------------------------------------
+# Configuração e linha de comando
+# --------------------------------------------------------------------------
+def carregar_conf(caminho):
+    cp = configparser.ConfigParser(interpolation=None)
+    if not os.path.exists(caminho):
+        sys.exit("configuração %s não existe; rode: auditoria_central.py -c %s iniciar" % (caminho, caminho))
+    cp.read(caminho)
+    c, p = cp["central"], cp["painel"]
+    return {
+        "escutar": c.get("escutar", "0.0.0.0"), "porta": c.getint("porta", 8443),
+        "banco": c.get("banco", "/var/lib/auditoria-central/auditoria.db"),
+        "certificado": c.get("certificado", ""), "chave_tls": c.get("chave_tls", ""),
+        "retencao_dias": c.getint("retencao_dias", 365), "limite_sem_contato": c.getint("limite_sem_contato", 120),
+        "usuario": p.get("usuario", "admin"), "senha_hash": p.get("senha_hash", ""),
+        "segredo_sessao": p.get("segredo_sessao", ""),
+    }
+
+
+def iniciar(caminho, args):
+    if os.path.exists(caminho) and not args.forcar:
+        sys.exit("%s já existe (use --forcar para recriar)" % caminho)
+    senha = args.senha or os.environ.get("AUDITORIA_SENHA")
+    if not senha:
+        senha = getpass.getpass("Senha do painel (usuário %s): " % args.usuario)
+        if senha != getpass.getpass("Repita: "):
+            sys.exit("senhas diferentes")
+    if len(senha) < 10:
+        sys.exit("use uma senha com pelo menos 10 caracteres")
+    cp = configparser.ConfigParser(interpolation=None)
+    cp["central"] = {"escutar": "0.0.0.0", "porta": str(args.porta), "banco": args.banco,
+                     "certificado": args.certificado or "", "chave_tls": args.chave_tls or "",
+                     "retencao_dias": "365", "limite_sem_contato": "120"}
+    cp["painel"] = {"usuario": args.usuario, "senha_hash": hash_senha(senha), "segredo_sessao": secrets.token_hex(32)}
+    d = os.path.dirname(caminho)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    fd = os.open(caminho, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        cp.write(f)
+    Banco(args.banco)
+    print("Configuração criada em %s e banco em %s" % (caminho, args.banco))
+
+
+def tabela(linhas, colunas):
+    larg = {c: max([len(c)] + [len(str(l.get(c, "") if l.get(c) is not None else "")) for l in linhas]) for c in colunas}
+    larg = {c: min(v, 70) for c, v in larg.items()}
+    print("  ".join(c.ljust(larg[c]) for c in colunas))
+    for l in linhas:
+        print("  ".join(str(l.get(c) if l.get(c) is not None else "")[:70].ljust(larg[c]) for c in colunas))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Central de auditoria de usuários Linux")
+    ap.add_argument("-c", "--conf", default=CONF_PADRAO)
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("iniciar")
+    i.add_argument("--banco", default="/var/lib/auditoria-central/auditoria.db")
+    i.add_argument("--porta", type=int, default=8443)
+    i.add_argument("--certificado")
+    i.add_argument("--chave-tls")
+    i.add_argument("--usuario", default="admin")
+    i.add_argument("--senha", help="(evite: fica no histórico; prefira digitar ou AUDITORIA_SENHA)")
+    i.add_argument("--forcar", action="store_true")
+    sub.add_parser("servir")
+    ha = sub.add_parser("host-adicionar")
+    ha.add_argument("nome")
+    b = sub.add_parser("buscar")
+    for o in ("usuario", "host", "tipo", "desde", "ate", "texto", "ses"):
+        b.add_argument("--" + o)
+    b.add_argument("--como-root", action="store_true")
+    b.add_argument("--limite", type=int, default=100)
+    b.add_argument("--json", action="store_true")
+    s = sub.add_parser("sessoes")
+    for o in ("usuario", "host", "desde", "ate"):
+        s.add_argument("--" + o)
+    se = sub.add_parser("sessao")
+    se.add_argument("host")
+    se.add_argument("ses")
+    se.add_argument("--boot")
+    se.add_argument("--teclas", action="store_true", help="mostra só o que foi digitado")
+    al = sub.add_parser("alertas")
+    al.add_argument("--severidade")
+    al.add_argument("--host")
+    al.add_argument("--desde")
+    v = sub.add_parser("verificar")
+    v.add_argument("--host")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    if a.cmd == "iniciar":
+        return iniciar(a.conf, a)
+    conf = carregar_conf(a.conf)
+    nucleo = Nucleo(conf)
+
+    if a.cmd == "servir":
+        Manipulador.nucleo = nucleo
+        srv = Servidor((conf["escutar"], conf["porta"]), Manipulador)
+        if conf["certificado"]:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(conf["certificado"], conf["chave_tls"])
+            srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+            conf["tls"] = True
+        else:
+            log.warning("rodando SEM TLS: use só atrás de um proxy HTTPS ou em rede de laboratório")
+        threading.Thread(target=nucleo.vigiar, daemon=True).start()
+        log.info("central %s ouvindo em %s:%d (%s)", VERSAO, conf["escutar"], conf["porta"], "https" if conf.get("tls") else "http")
+        srv.serve_forever()
+    elif a.cmd == "host-adicionar":
+        if not re.match(r"^[A-Za-z0-9._\-]{1,100}$", a.nome):
+            sys.exit("nome inválido (use letras, números, ponto, hífen)")
+        chave = secrets.token_hex(32)
+        try:
+            nucleo.db.con().execute("INSERT INTO hosts(nome, chave, criado) VALUES(?,?,?)", (a.nome, chave, time.time()))
+        except sqlite3.IntegrityError:
+            sys.exit("servidor %s já cadastrado" % a.nome)
+        print("Servidor %s cadastrado. Coloque em /etc/auditoria-agente/agente.conf (chmod 600):\n" % a.nome)
+        print("[agente]\nhost = %s\ncentral = https://SEU-SERVIDOR-CENTRAL:%d\nchave = %s\nca = /etc/auditoria-agente/ca.pem" % (a.nome, conf["porta"], chave))
+    elif a.cmd == "buscar":
+        f = {k: getattr(a, k) for k in ("usuario", "host", "tipo", "desde", "ate", "texto", "ses")}
+        f["como_root"] = a.como_root
+        r = nucleo.buscar(f, a.limite)
+        if a.json:
+            print(json.dumps(r, ensure_ascii=False, indent=1))
+            return
+        for l in r:
+            l["quando"] = hora(l["ts"])
+            l["como"] = l["usuario_efetivo"] if l["tipo"] == "exec" else l["usuario_real"]
+            if l.get("ses") == AUID_VAZIO:  # processo sem login (serviço, cron, boot)
+                l["ses"], l["usuario"] = "-", "(sistema)"
+        tabela(list(reversed(r)), ["quando", "host", "ses", "usuario", "como", "tipo", "cmd"])
+    elif a.cmd == "sessoes":
+        r = nucleo.sessoes(vars(a))
+        for l in r:
+            l["inicio"], l["fim"] = hora(l["inicio"]), hora(l["fim"])
+        tabela(r, ["inicio", "fim", "host", "ses", "usuario", "origem", "processos", "como_root", "elevacoes", "alertas"])
+    elif a.cmd == "sessao":
+        s = nucleo.sessao(a.host, a.ses, a.boot)
+        print("Sessão %s no servidor %s (boot %s)\n" % (s["ses"], s["host"], (s["boot_id"] or "?")[:8]))
+        for e in s["eventos"]:
+            if a.teclas and e["tipo"] != "teclas":
+                continue
+            como = e.get("usuario_efetivo") if e["tipo"] == "exec" else e.get("usuario_real")
+            marca = "#" if como == "root" else "$"
+            if e["tipo"] == "teclas":
+                print("%s  [%s digitou como %s]" % (hora(e["ts"]), e["usuario"], como))
+                for l in (e.get("teclas") or "").splitlines():
+                    print("      > " + l)
+            else:
+                print("%s  %-8s %-6s %s %s" % (hora(e["ts"]), e["tipo"], como or "", marca, e["cmd"] or ""))
+        for al_ in s["alertas"]:
+            print("ALERTA %s: %s" % (al_["severidade"], al_["titulo"]))
+    elif a.cmd == "alertas":
+        r = nucleo.alertas(vars(a))
+        for l in r:
+            l["quando"] = hora(l["ts"])
+        tabela(list(reversed(r)), ["quando", "severidade", "host", "regra", "titulo"])
+    elif a.cmd == "verificar":
+        r = nucleo.verificar(a.host)
+        ok = True
+        for l in r:
+            print("%-20s época %s  %6d eventos  %s" % (l["host"], l["epoca"], l["eventos"], "ÍNTEGRO" if l["integro"] else "PROBLEMAS"))
+            for p in l["problemas"]:
+                print("    - " + p)
+            ok = ok and l["integro"]
+        sys.exit(0 if ok else 2)
+
+
+if __name__ == "__main__":
+    main()

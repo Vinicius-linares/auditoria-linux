@@ -1,0 +1,12 @@
+# Captura do que é digitado no terminal (pam_tty_audit)
+#
+# Adicione a linha abaixo em /etc/pam.d/sshd e /etc/pam.d/login, logo depois
+# da linha "session required pam_loginuid.so":
+#
+session    required     pam_tty_audit.so enable=*
+#
+# Não use a opção log_passwd: ela gravaria senhas digitadas (sudo, su...).
+# Sem ela, o que é digitado com o eco desligado (senhas) NÃO é gravado.
+#
+# As teclas chegam à central quando o shell termina ou quando o buffer do
+# terminal enche. Os comandos (execve) chegam na hora.

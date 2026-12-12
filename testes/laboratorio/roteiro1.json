@@ -1,0 +1,4 @@
+[
+ {"user": "alice", "steps": ["whoami", "ls -la /tmp", "cat /etc/hostname", "sudo -i", "Senha-Alice-1", ["wait", 1.5], "id", "cat /etc/shadow | head -2", "useradd -m eve", "cd /var/log && ls", "exit", "su - bob", "Senha-Bob-1", ["wait", 2.5], "whoami", "exit", "exit"]},
+ {"user": "bob", "steps": ["pwd", "su -", "Senha-Root-1", ["wait", 2.5], "whoami; hostname", "python3 -c 'import os; os.system(\"id -un\")'", "history -c", "exit", "sudo ls", "Senha-Bob-1", ["wait", 2], "exit"]}
+]

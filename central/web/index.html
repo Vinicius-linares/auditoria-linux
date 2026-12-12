@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditoria Linux</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div id="tela-login" class="oculto">
+  <form id="form-login" class="cartao login">
+    <h1>Auditoria Linux</h1>
+    <p class="sutil">Entre para investigar a atividade dos servidores.</p>
+    <label>Usuário <input name="usuario" autocomplete="username" value="admin" required></label>
+    <label>Senha <input name="senha" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Entrar</button>
+    <p id="erro-login" class="erro"></p>
+  </form>
+</div>
+
+<div id="app" class="oculto">
+  <header>
+    <div class="marca">Auditoria Linux</div>
+    <nav>
+      <button data-aba="atividade" class="ativa">Atividade</button>
+      <button data-aba="sessoes">Sessões</button>
+      <button data-aba="alertas">Alertas <span id="n-alertas" class="contador oculto"></span></button>
+      <button data-aba="servidores">Servidores</button>
+    </nav>
+    <button id="sair" class="discreto">Sair</button>
+  </header>
+
+  <section id="resumo" class="resumo"></section>
+
+  <main>
+    <section id="aba-atividade" class="aba">
+      <form id="f-atividade" class="filtros">
+        <label>Servidor <select name="host" class="sel-host"></select></label>
+        <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
+        <label>Tipo
+          <select name="tipo">
+            <option value="">Tudo</option>
+            <option value="exec">Comandos e processos</option>
+            <option value="teclas">O que foi digitado</option>
+            <option value="sudo,privilegio,privilegio_fim,autenticacao">sudo / su</option>
+            <option value="login,sessao_inicio,sessao_fim">Logins</option>
+            <option value="arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Arquivos e sistema</option>
+          </select>
+        </label>
+        <label>Desde <input name="desde" type="datetime-local"></label>
+        <label>Até <input name="ate" type="datetime-local"></label>
+        <label class="largo">Texto <input name="texto" placeholder="ex.: shadow, rm -rf, /etc/"></label>
+        <label class="check"><input name="como_root" type="checkbox" value="1"> Só o que rodou como root</label>
+        <button type="submit">Buscar</button>
+      </form>
+      <table class="dados">
+        <thead><tr><th>Quando</th><th>Servidor</th><th>Usuário</th><th>Como</th><th>Tipo</th><th>Comando / detalhe</th><th>Sessão</th></tr></thead>
+        <tbody id="t-atividade"></tbody>
+      </table>
+      <button id="mais-atividade" class="discreto oculto">Carregar mais</button>
+    </section>
+
+    <section id="aba-sessoes" class="aba oculto">
+      <form id="f-sessoes" class="filtros">
+        <label>Servidor <select name="host" class="sel-host"></select></label>
+        <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
+        <label>Desde <input name="desde" type="datetime-local"></label>
+        <label>Até <input name="ate" type="datetime-local"></label>
+        <button type="submit">Buscar</button>
+      </form>
+      <table class="dados">
+        <thead><tr><th>Início</th><th>Fim</th><th>Servidor</th><th>Sessão</th><th>Usuário</th><th>Origem</th><th>Processos</th><th>Como root</th><th>sudo/su</th><th>Alertas</th></tr></thead>
+        <tbody id="t-sessoes"></tbody>
+      </table>
+    </section>
+
+    <section id="aba-sessao" class="aba oculto">
+      <button id="voltar" class="discreto">← Voltar</button>
+      <div id="sessao-cab" class="cartao"></div>
+      <div id="sessao-alertas"></div>
+      <div class="sub-abas">
+        <button data-visao="linha" class="ativa">Linha do tempo</button>
+        <button data-visao="teclas">O que foi digitado</button>
+        <button data-visao="arvore">Árvore de processos</button>
+        <label class="check"><input id="sem-ruido" type="checkbox" checked> Esconder scripts de login (motd, bashrc)</label>
+      </div>
+      <div id="sessao-corpo"></div>
+    </section>
+
+    <section id="aba-alertas" class="aba oculto">
+      <form id="f-alertas" class="filtros">
+        <label>Severidade
+          <select name="severidade">
+            <option value="alta,media">Alta e média</option>
+            <option value="alta">Só alta</option>
+            <option value="">Todas</option>
+          </select>
+        </label>
+        <label>Servidor <select name="host" class="sel-host"></select></label>
+        <label class="check"><input name="pendentes" type="checkbox" value="1" checked> Só não reconhecidos</label>
+        <button type="submit">Atualizar</button>
+      </form>
+      <table class="dados">
+        <thead><tr><th>Quando</th><th>Severidade</th><th>Servidor</th><th>Usuário</th><th>O que houve</th><th></th></tr></thead>
+        <tbody id="t-alertas"></tbody>
+      </table>
+    </section>
+
+    <section id="aba-servidores" class="aba oculto">
+      <div id="lista-servidores" class="grade"></div>
+      <div id="verificacao"></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

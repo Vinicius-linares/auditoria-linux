@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+*.crt
+agente.conf
+central.conf
+node_modules/
