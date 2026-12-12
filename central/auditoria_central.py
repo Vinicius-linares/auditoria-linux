@@ -232,7 +232,7 @@ def regras_evento(ev):
     elif tipo == "sudo" and ev.get("sucesso"):
         a.append(("info", "sudo", "%s usou sudo: %s" % (quem, cmd)))
     elif tipo == "conta":
-        a.append(("media", "contas", "Conta alterada: %s (por %s)" % (cmd, quem)))
+        a.append(("media", "contas", "Conta alterada: %s (%s)" % (cmd, "pelo sistema, sem login" if quem.startswith("o sistema") else "por " + quem)))
     return a
 
 

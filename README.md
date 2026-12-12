@@ -169,6 +169,14 @@ auditoria_central.py verificar
 
 Exemplos com saídas reais, incluindo os dois ataques testados, estão em [`exemplos/investigacao.md`](exemplos/investigacao.md).
 
+### Painel web
+
+O painel fica em `https://SUA-CENTRAL:8443` e mostra a mesma coisa que a linha de comando, com filtros. Mais telas, com explicação, em [`exemplos/painel.md`](exemplos/painel.md).
+
+![Linha do tempo de uma sessão no painel](exemplos/painel/03-sessao-linha-do-tempo.png)
+
+![Alertas de uma tentativa de desligar a auditoria](exemplos/painel/06-sessao-ataque.png)
+
 ### Como ler uma sessão
 
 ```
@@ -233,7 +241,7 @@ Testado e funcionando:
 - Servidor sem contato: alerta depois do limite e alerta de volta quando o enviador voltou.
 - Um segundo servidor simulado (mandando um log real capturado antes) aparecendo separado no painel.
 - Instalador do agente (`instalar-agente.sh`) e da central (`instalar-central.sh`) rodados nesta VM; central rodando com o usuário sem privilégio `auditoria`.
-- Painel web testado com um navegador simulado (jsdom) contra a central real: login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
+- Painel web testado contra a central real, primeiro com jsdom e depois num navegador com motor Chromium (as telas em [`exemplos/painel.md`](exemplos/painel.md)): login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
 - Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos, e alerta de volta quando o auditd foi religado.
 - 31 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel.
 
@@ -244,7 +252,6 @@ Não testado:
 - RHEL/Rocky/Alma e auditd 2.x.
 - As regras `aud_persistencia` (cron, systemd, `/root/.ssh`): foram acrescentadas depois que as regras desta VM já estavam travadas, então não puderam ser carregadas aqui. Confira com `auditctl -l` depois de instalar.
 - Desempenho com muitos eventos.
-- O painel num navegador de verdade (o download do navegador de teste estava bloqueado aqui).
 
 ## Estrutura dos arquivos
 
@@ -267,6 +274,7 @@ testes/
   laboratorio/                 scripts usados para gerar sessões e ataques reais (veja o LEIA-ME de lá)
 exemplos/
   investigacao.md              saídas reais das buscas e dos ataques
+  painel.md, painel/           telas reais do painel web
 ```
 
 ### API da central

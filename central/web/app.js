@@ -110,7 +110,7 @@ async function buscarAtividade(mais = false) {
   if (mais && estado.ultimoIdAtividade) q.set("antes_id", estado.ultimoIdAtividade);
   const linhas = await api("/api/v1/eventos?" + q);
   const html = linhas.map(e => `<tr>
-      <td class="nowrap">${quando(e.ts)}</td><td>${esc(e.host)}</td><td>${esc(e.usuario)}</td><td>${como(e)}</td>
+      <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td>${esc(e.usuario)}</td><td>${como(e)}</td>
       <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td><td>${linkSessao(e)}</td></tr>`).join("");
   $("#t-atividade").innerHTML = (mais ? $("#t-atividade").innerHTML : "") + (html || (mais ? "" : `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`));
   estado.ultimoIdAtividade = linhas.length ? Math.min(...linhas.map(l => l.id)) : null;
@@ -168,7 +168,7 @@ function desenharSessao() {
   if (estado.visao === "teclas") {
     const blocos = evs.filter(e => e.tipo === "teclas");
     corpo.innerHTML = blocos.map(e => `<div class="terminal">
-        <div class="term-cab">${quando(e.ts)} · digitado como <b>${esc(e.usuario_real)}</b> no ${esc(e.comm || "")} (${esc(e.tty || "")})</div>
+        <div class="term-cab">${quando(e.ts)} · digitado como <b>${esc(e.usuario_real)}</b> no ${esc(e.comm || "")}${e.tty ? " (" + esc(e.tty) + ")" : ""}</div>
         <pre>${esc(e.teclas).split("\n").filter(Boolean).map(l => `<span class="prompt">${e.usuario_real === "root" ? "#" : "$"}</span> ${l}`).join("\n")}</pre></div>`).join("")
       || `<p class="vazio">Nada digitado registrado. Ative o pam_tty_audit (veja o README). As teclas chegam quando o shell termina ou o buffer enche.</p>`;
   } else if (estado.visao === "arvore") {
@@ -212,7 +212,7 @@ async function buscarAlertas() {
   const linhas = await api("/api/v1/alertas?" + q);
   $("#t-alertas").innerHTML = linhas.map(a => `<tr class="${a.reconhecido ? "reconhecido" : ""}">
       <td class="nowrap">${quando(a.ts)}</td><td><span class="sev sev-${esc(a.severidade)}">${esc(a.severidade)}</span></td>
-      <td>${esc(a.host || "")}</td><td>${esc(a.usuario || "")}</td>
+      <td class="nowrap">${esc(a.host || "")}</td><td>${esc(a.usuario === "unset" ? "(sistema)" : (a.usuario || ""))}</td>
       <td>${esc(a.titulo)} ${a.ses != null && a.ses !== 4294967295 ? `<a href="#" class="link-sessao" data-host="${esc(a.host)}" data-ses="${a.ses}" data-boot="${esc(a.boot_id || "")}">ver sessão</a>` : ""}</td>
       <td>${a.reconhecido ? "" : `<button class="discreto reconhecer" data-id="${a.id}">Reconhecer</button>`}</td></tr>`).join("")
     || `<tr><td colspan="6" class="vazio">Nenhum alerta.</td></tr>`;
