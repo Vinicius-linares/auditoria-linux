@@ -34,7 +34,7 @@ case "${1:-help}" in
     timers)
         exec systemctl list-timers --all 'auditoria-*'
         ;;
-    buscar|sessoes|sessao|alertas|reconhecer|regras-esperadas|reclassificar|verificar)
+    buscar|sessoes|sessao|exportar|alertas|reconhecer|regras-esperadas|reclassificar|verificar)
         exec sudo -u auditoria python3 "$CENTRAL" -c "$CONF" "$@"
         ;;
     help|--help|-h)
@@ -51,6 +51,7 @@ case "${1:-help}" in
         echo "auditoria buscar     - Buscar eventos"
         echo "auditoria sessoes    - Listar sessoes"
         echo "auditoria sessao     - Investigar sessao"
+        echo "auditoria exportar   - Exportar investigacao de uma sessao (HTML ou JSON)"
         echo "auditoria alertas    - Consultar alertas"
         echo "auditoria reconhecer - Marcar alertas como vistos"
         echo "auditoria regras-esperadas - Definir regras esperadas de um servidor"

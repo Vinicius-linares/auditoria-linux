@@ -246,6 +246,13 @@ async function abrirSessao(host, ses, boot) {
 }
 
 
+// Arquivo para guardar como evidência: HTML (ler e imprimir em PDF) ou JSON (dados originais e hashes)
+function linkExportar(s, formato, texto) {
+  const q = new URLSearchParams({ host: s.host, ses: s.ses, boot: s.boot_id || "", formato });
+  return `<a class="${formato === "html" ? "botao" : "discreto"}" href="/api/v1/sessao/exportar?${q}" download
+    title="${formato === "html" ? "Comandos, teclas, alertas, linha do tempo e conferência de integridade" : "Eventos originais com a cadeia de hashes"}">${esc(texto)}</a>`;
+}
+
 function desenharSessao() {
   const s = estado.sessao, evs = s.eventos;
   const usuario = (evs.find(e => e.usuario && e.usuario !== "unset") || {}).usuario || "?";
@@ -255,7 +262,10 @@ function desenharSessao() {
   const root = digitados.filter(e => e.usuario_efetivo === "root" && usuario !== "root").length;
   const autos = evs.filter(ehAutomatico).length;
   $("#sessao-cab").innerHTML = `
-    <h2>Sessão #${s.ses} de <b>${esc(usuario)}</b> em <b>${esc(s.host)}</b></h2>
+    <div class="sessao-topo">
+      <h2>Sessão #${s.ses} de <b>${esc(usuario)}</b> em <b>${esc(s.host)}</b></h2>
+      <span class="exportar">${linkExportar(s, "html", "Exportar investigação")}${linkExportar(s, "json", "JSON")}</span>
+    </div>
     <div class="fatos">
       <div><span>Início</span>${quando(evs[0]?.ts)}</div>
       <div><span>Última atividade</span>${quando(evs[evs.length - 1]?.ts)}</div>

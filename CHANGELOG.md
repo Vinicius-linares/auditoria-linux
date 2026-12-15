@@ -51,6 +51,17 @@ opção "Só comandos perigosos" filtra a lista; pela linha de comando:
 `sudo auditoria buscar --perigosos`. É só destaque: os alertas continuam os mesmos.
 A lista fica em `PERIGOSOS`, no começo do `auditoria_central.py`.
 
+### Exportar investigação
+
+Na tela de uma sessão, **Exportar investigação** baixa um arquivo HTML para guardar ou
+imprimir em PDF: resumo (quem, de onde, quando, quantos comandos como root, perigosos,
+trocas de usuário), alertas com quem viu, comandos digitados, teclas gravadas,
+automáticos, linha do tempo completa com o hash de cada evento e a conferência de
+integridade da sessão (hash de cada evento e ligação com o anterior). Os eventos
+originais vão no fim do arquivo com o SHA-256 deles; **JSON** baixa os mesmos dados.
+Pela linha de comando: `sudo auditoria exportar SERVIDOR SESSAO [--formato json] > arquivo`.
+Cada exportação fica registrada no log da central com quem exportou.
+
 ### Falsos alertas corrigidos
 
 | Antes | Causa | Agora |
@@ -89,10 +100,10 @@ compara as regras carregadas com o `/etc/audit/audit.rules`.
 
 ### Testes
 
-De 31 para 46 testes: classificação digitado/automático (amostra real, scripts,
+De 31 para 50 testes: classificação digitado/automático (amostra real, scripts,
 `sudo` com `use_pty`, linhas repetidas de `sudo`/`su`/`exec`, subshells, cron, sistema), leitura x alteração de arquivos,
 serviços oneshot, consultas de conta, programa travado, regras esperadas com recarga,
-reconhecimento em lote pelo painel e migração de banco antigo.
+reconhecimento em lote pelo painel, exportação de investigação (com adulteração detectada e comando com HTML) e migração de banco antigo.
 
 ### Como atualizar
 

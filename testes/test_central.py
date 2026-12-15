@@ -273,6 +273,56 @@ class TestIngestao(unittest.TestCase):
         self.assertEqual(self.alertas().count("auditd_parado"), 1)  # não repete a cada pulso
 
 
+class TestExportar(unittest.TestCase):
+    def setUp(self):
+        self.n, self.d = nucleo_novo()
+        self.sp = ag.Spool(os.path.join(self.d, "spool.db"), "srv1")
+        base = {"tipo": "exec", "auid": 1000, "usuario": "vinicius", "ses": 9, "boot_id": "b", "tty": "pts0", "sucesso": True,
+                "usuario_real": "vinicius", "usuario_efetivo": "vinicius"}
+        evs = [dict(base, ts=1.0, pid=300, ppid=1, argv=["-bash"], cmd="-bash"),
+               dict(base, ts=5.0, pid=301, ppid=300, argv=["sudo", "chmod", "777", "/tmp"], cmd="sudo chmod 777 /tmp",
+                    usuario_efetivo="root"),
+               dict(base, ts=6.0, pid=302, ppid=300, argv=["echo", "</script><script>alert(1)</script>"],
+                    cmd="echo </script><script>alert(1)</script>"),
+               {"tipo": "teclas", "ts": 9.0, "auid": 1000, "usuario": "vinicius", "ses": 9, "boot_id": "b",
+                "usuario_real": "vinicius", "comm": "bash", "teclas": "sudo chmod 777 /tmp\nexit\n"}]
+        self.n.receber_eventos(self.n.db.um("SELECT * FROM hosts WHERE nome='srv1'"), {"host": "srv1", "eventos": lote(self.sp, evs)})
+
+    def test_html_e_json(self):
+        nome, tipo, corpo = self.n.exportar_sessao("srv1", 9, formato="html", quem="admin")
+        self.assertTrue(nome.startswith("investigacao-srv1-sessao9-") and nome.endswith(".html"))
+        h = corpo.decode()
+        self.assertIn("Investigação da sessão #9 de vinicius em srv1", h)
+        self.assertIn("chmod 777", h)
+        self.assertIn("permissão total", h)              # selo de comando perigoso
+        self.assertIn("conferem com a cadeia", h)        # integridade ok
+        self.assertNotIn("<script>alert", h)             # comando com HTML vira texto, também no bloco de dados
+        self.assertEqual(h.count("<script"), 1)          # só o bloco de dados
+        # o bloco JSON é exatamente o que tem o SHA-256 mostrado, e bate com o do JSON exportado
+        bloco = h.split('<script type="application/json" id="dados">')[1].split("</script>")[0]
+        self.assertNotIn("<", bloco)
+        sha = hashlib.sha256(ce.canonico(json.loads(bloco)).encode()).hexdigest()
+        self.assertIn(sha, h)
+        _, tipo_j, corpo_j = self.n.exportar_sessao("srv1", 9, formato="json", quem="admin")
+        j = json.loads(corpo_j)
+        self.assertEqual(j["sha256_dados"], sha)
+        self.assertTrue(j["integridade"]["integro"])
+        self.assertEqual(len(j["dados"]["eventos"]), 4)
+        self.assertEqual(j["dados"]["eventos"][1]["evento"]["cmd"], "sudo chmod 777 /tmp")
+
+    def test_adulteracao_aparece(self):
+        self.n.db.con().execute("UPDATE eventos SET dados=replace(dados, 'chmod 777', 'chmod 755') WHERE cmd LIKE 'sudo chmod%'")
+        _, _, corpo = self.n.exportar_sessao("srv1", 9, formato="json")
+        integ = json.loads(corpo)["integridade"]
+        self.assertFalse(integ["integro"])
+        self.assertIn("conteúdo alterado", integ["problemas"][0])
+        self.assertIn("encontrou problemas", self.n.exportar_sessao("srv1", 9)[2].decode())
+
+    def test_sessao_inexistente(self):
+        with self.assertRaises(ce.Erro):
+            self.n.exportar_sessao("srv1", 12345)
+
+
 class TestPerigosos(unittest.TestCase):
     CASOS = {
         "rm -rf /": "alto", "sudo rm -rf /etc": "alto", "/usr/bin/rm -r -f /home": "alto",
@@ -437,6 +487,27 @@ class TestHTTP(unittest.TestCase):
         req = urllib.request.Request(self.url + "/api/v1/resumo", headers={"Cookie": cookie})
         with urllib.request.urlopen(req) as r:
             self.assertIn("servidores", json.loads(r.read()))
+
+    def test_painel_exporta_investigacao(self):
+        sp = ag.Spool(os.path.join(self.d, "x.db"), "srv1")
+        self.n.receber_eventos(self.n.db.um("SELECT * FROM hosts WHERE nome='srv1'"), {"host": "srv1", "eventos": lote(sp, [
+            {"tipo": "exec", "ts": time.time(), "cmd": "id", "argv": ["id"], "auid": 1000, "usuario": "vinicius", "ses": 77,
+             "boot_id": "bx", "pid": 5, "ppid": 4, "tty": "pts0"}])})
+        caminho = "/api/v1/sessao/exportar?host=srv1&ses=77&formato=html"
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(self.url + caminho)
+        self.assertEqual(e.exception.code, 401)
+        req = urllib.request.Request(self.url + "/api/v1/login", method="POST",
+                                     data=json.dumps({"usuario": "admin", "senha": "senha-de-teste-123"}).encode())
+        with urllib.request.urlopen(req) as r:
+            cookie = r.headers["Set-Cookie"].split(";")[0]
+        with urllib.request.urlopen(urllib.request.Request(self.url + caminho, headers={"Cookie": cookie})) as r:
+            self.assertIn("attachment", r.headers["Content-Disposition"])
+            self.assertIn("investigacao-srv1-sessao77-", r.headers["Content-Disposition"])
+            self.assertIn("por admin", r.read().decode())
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(self.url + caminho.replace("77", "78"), headers={"Cookie": cookie}))
+        self.assertEqual(e.exception.code, 404)
 
     def test_painel_reconhece_e_define_regras(self):
         req = urllib.request.Request(self.url + "/api/v1/login", method="POST",

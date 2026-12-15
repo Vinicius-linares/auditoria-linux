@@ -128,3 +128,9 @@ tr.auto, li.auto > code, li.auto > .como { opacity: .55; }
 .term-acoes { display: flex; gap: 12px; align-items: center; }
 .ordem-btn { background: transparent; border: 1px solid #3a4658; color: #93a3b8; border-radius: 4px; font-size: 12px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
 .ordem-btn:hover { color: #e6edf6; border-color: #5b6b82; }
+.sessao-topo { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.exportar { display: flex; gap: 10px; align-items: center; }
+a.botao { background: var(--azul); color: #fff; border-radius: 6px; padding: 6px 14px; text-decoration: none; white-space: nowrap; }
+a.botao:hover { filter: brightness(1.1); }
+a.discreto { color: var(--azul); text-decoration: none; font-size: 13px; }
+a.discreto:hover { text-decoration: underline; }

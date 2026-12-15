@@ -42,7 +42,7 @@ Então, quando o `vinicius` entra por SSH, dá `sudo -i` e depois `su - bob`, ca
 
 - Recebe lotes, confere assinatura, horário, hash de cada evento e a continuidade da cadeia. Grava em SQLite.
 - Gera alertas (tentativa de desligar a auditoria, apagar log, mexer em contas, virar root, servidor que parou de responder etc.).
-- Painel web com abas Atividade, Sessões, Alertas e Servidores. Os comandos digitados aparecem como um terminal por sessão, os mais novos em cima (root em vermelho, comandos perigosos com ⚠ e filtro próprio), separados do que é automático ou do sistema; a visão de sessão mostra também as teclas gravadas, a linha do tempo completa e a árvore de processos.
+- Painel web com abas Atividade, Sessões, Alertas e Servidores. Os comandos digitados aparecem como um terminal por sessão, os mais novos em cima (root em vermelho, comandos perigosos com ⚠ e filtro próprio), separados do que é automático ou do sistema; a visão de sessão mostra também as teclas gravadas, a linha do tempo completa e a árvore de processos, e exporta a investigação num arquivo para guardar como evidência.
 - Linha de comando para as mesmas buscas (útil por SSH e em scripts).
 
 ## Por que essa escolha
@@ -152,6 +152,10 @@ auditoria_central.py sessao web-01 17
 # só o que foi digitado
 auditoria_central.py sessao web-01 17 --teclas
 
+# guardar a investigação de uma sessão num arquivo (abre no navegador e imprime em PDF)
+sudo auditoria exportar web-01 17 > investigacao-web-01-17.html
+sudo auditoria exportar web-01 17 --formato json > investigacao-web-01-17.json
+
 # o que o vinicius rodou como root na última hora
 auditoria_central.py buscar --usuario vinicius --como-root --desde 1h
 
@@ -166,6 +170,10 @@ auditoria_central.py verificar
 ```
 
 `--desde` e `--ate` aceitam data (`2026-12-12`, `2026-12-12 14:30`), tempo relativo (`30m`, `6h`, `7d`) ou epoch. `buscar --json` devolve JSON para usar em scripts.
+
+### Exportar uma investigação
+
+Na tela de uma sessão, o botão **Exportar investigação** baixa um arquivo HTML que abre em qualquer navegador e pode ser impresso em PDF. Ele traz quem, onde e quando, os alertas, os comandos digitados (root em vermelho, perigosos com ⚠), as teclas gravadas, os automáticos, a linha do tempo completa e a conferência de integridade: cada evento da sessão é conferido contra a cadeia de hashes do agente, e o arquivo diz se algum foi alterado no banco. Os eventos originais vão junto, com o SHA-256 deles, e o link **JSON** baixa os mesmos dados para guardar. Cada exportação fica no log da central com quem exportou.
 
 Exemplos com saídas reais, incluindo os dois ataques testados, estão em [`exemplos/investigacao.md`](exemplos/investigacao.md).
 
@@ -249,7 +257,7 @@ Testado e funcionando:
 - Instalador do agente (`instalar-agente.sh`) e da central (`instalar-central.sh`) rodados nesta VM; central rodando com o usuário sem privilégio `auditoria`.
 - Painel web testado contra a central real, primeiro com jsdom e depois num navegador com motor Chromium (as telas em [`exemplos/painel.md`](exemplos/painel.md)): login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
 - Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos, e alerta de volta quando o auditd foi religado.
-- 46 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel, separação entre comandos digitados e automáticos, leitura x alteração, serviços oneshot, regras esperadas e reconhecimento de alertas.
+- 50 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel, separação entre comandos digitados e automáticos, leitura x alteração, serviços oneshot, regras esperadas, reconhecimento de alertas e exportação de investigação (com adulteração detectada).
 
 Não testado:
 
@@ -293,6 +301,7 @@ Todas as rotas de leitura exigem login no painel (cookie de sessão).
 | `POST /api/v1/pulso` | agente envia o estado do servidor (assinado) |
 | `GET /api/v1/eventos?usuario=&host=&tipo=&desde=&ate=&texto=&ses=&como_root=1&so_digitados=1&origem=` | busca |
 | `GET /api/v1/sessoes`, `/api/v1/sessao?host=&ses=&boot=` | sessões |
+| `GET /api/v1/sessao/exportar?host=&ses=&boot=&formato=html\|json` | arquivo da investigação (download) |
 | `GET /api/v1/alertas?severidade=&host=&regra=&usuario=&texto=&desde=&ate=&pendentes=1&reconhecidos=1` | alertas |
 | `POST /api/v1/alertas/ID/reconhecer`, `POST /api/v1/alertas/ID/reabrir` | um alerta (corpo opcional `{"nota": "..."}`) |
 | `POST /api/v1/alertas/reconhecer` | vários: `{"ids": [...]}` ou `{"filtro": {"regra": "...", "host": "..."}}` |

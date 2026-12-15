@@ -29,6 +29,7 @@ import datetime as dt
 import getpass
 import hashlib
 import hmac
+import html as html_mod
 import http.server
 import json
 import logging
@@ -988,6 +989,57 @@ class Nucleo:
         alertas = self.db.q("SELECT * FROM alertas WHERE host=? AND boot_id=? AND ses=? ORDER BY ts", (host, boot, int(ses)))
         return {"host": host, "boot_id": boot, "ses": int(ses), "eventos": evs, "alertas": alertas}
 
+    def _integridade(self, host, brutos):
+        """Confere os eventos de uma sessão: hash de cada um e a ligação com o evento anterior da cadeia."""
+        problemas = []
+        inicio = {}
+        for r in brutos:
+            ev = json.loads(r["dados"])
+            if hash_evento(ev) != r["hash"] or ev.get("hash") != r["hash"]:
+                problemas.append("seq %d: conteúdo alterado no banco (id %d)" % (r["seq"], r["id"]))
+            a = self.db.um("SELECT hash FROM eventos WHERE host=? AND epoca=? AND seq=?", (host, r["epoca"], r["seq"] - 1))
+            if a:
+                if a["hash"] != r["hash_anterior"]:
+                    problemas.append("seq %d não aponta para o hash do seq %d" % (r["seq"], r["seq"] - 1))
+            else:
+                if r["epoca"] not in inicio:
+                    inicio[r["epoca"]] = self.db.um("SELECT MIN(seq) m FROM eventos WHERE host=? AND epoca=?",
+                                                    (host, r["epoca"]))["m"]
+                if r["seq"] != inicio[r["epoca"]]:
+                    problemas.append("seq %d: o evento anterior (seq %d) não está no banco" % (r["seq"], r["seq"] - 1))
+        return {"eventos": len(brutos), "integro": not problemas, "problemas": problemas[:50]}
+
+    def exportar_sessao(self, host, ses, boot=None, formato="html", quem="?"):
+        """Gera o arquivo de uma investigação: (nome, tipo, bytes). formato = html ou json."""
+        if formato not in ("html", "json"):
+            raise Erro(400, "formato deve ser html ou json")
+        s = self.sessao(host, ses, boot)
+        if not s["eventos"]:
+            raise Erro(404, "sessão não encontrada")
+        brutos = self.db.q("SELECT id, epoca, seq, dados, hash, hash_anterior FROM eventos WHERE host=? AND boot_id=? AND ses=? "
+                           "ORDER BY ts, seq", (host, s["boot_id"], int(ses)))
+        hashes = {r["id"]: r["hash"] for r in brutos}
+        for e in s["eventos"]:
+            e["hash"] = hashes.get(e["id"])
+        integ = self._integridade(host, brutos)
+        # só o que não muda: o evento como o agente mandou e a cadeia (classificação e destaques podem ser refeitos)
+        dados = {"host": host, "boot_id": s["boot_id"], "ses": int(ses),
+                 "eventos": [{"epoca": r["epoca"], "seq": r["seq"], "hash": r["hash"], "hash_anterior": r["hash_anterior"],
+                              "evento": json.loads(r["dados"])} for r in brutos]}
+        dados_json = canonico(dados)
+        sha = hashlib.sha256(dados_json.encode("utf-8")).hexdigest()
+        gerado = time.time()
+        nome = "investigacao-%s-sessao%d-%s.%s" % (re.sub(r"[^A-Za-z0-9._-]", "_", host), int(ses),
+                                                   dt.datetime.fromtimestamp(gerado).strftime("%Y%m%d-%H%M"), formato)
+        log.info("investigação exportada por %s: %s sessão %s (%s, %d eventos, sha256 %s)", quem, host, ses, formato,
+                 len(brutos), sha[:16])
+        if formato == "json":
+            corpo = json.dumps({"gerado": _hora_completa(gerado), "gerado_ts": gerado, "por": quem, "versao": VERSAO,
+                                "sha256_dados": sha, "integridade": integ, "alertas": s["alertas"], "dados": dados},
+                               ensure_ascii=False, indent=1, default=str)
+            return nome, "application/json; charset=utf-8", corpo.encode("utf-8")
+        return nome, "text/html; charset=utf-8", investigacao_html(s, integ, quem, gerado, sha, dados_json).encode("utf-8")
+
     def _filtro_alertas(self, f):
         where, args = ["1=1"], []
         for campo, coluna in (("severidade", "severidade"), ("regra", "regra"), ("host", "host")):
@@ -1091,6 +1143,185 @@ class Nucleo:
             "servidores": [r["nome"] for r in self.db.q("SELECT nome FROM hosts ORDER BY nome")],
             "regras_alerta": [r["regra"] for r in self.db.q("SELECT DISTINCT regra FROM alertas ORDER BY regra")],
         }
+
+
+# --------------------------------------------------------------------------
+# Exportar investigação (um arquivo por sessão, para guardar como evidência)
+# --------------------------------------------------------------------------
+def _e(x):
+    return html_mod.escape("" if x is None else str(x), quote=True)
+
+
+def _hora_completa(ts):
+    return dt.datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M:%S") if ts else "-"
+
+
+def _so_hora(ts):
+    return dt.datetime.fromtimestamp(ts).strftime("%H:%M:%S") if ts else "-"
+
+
+def _automatico(e):
+    return e.get("origem_cmd") in ("automatico", "sistema")
+
+
+def _selo(pg):
+    if not pg:
+        return ""
+    return '<span class="selo %s">⚠ %s</span>' % ("alto" if pg["nivel"] == "alto" else "atencao", _e(pg["motivo"]))
+
+
+ROTULOS_TIPO = {"exec": "comando", "teclas": "teclas", "login": "login", "sessao_inicio": "início da sessão",
+                "sessao_fim": "fim da sessão", "sudo": "sudo", "privilegio": "troca de usuário",
+                "privilegio_fim": "fim da troca", "autenticacao": "autenticação", "arquivo": "arquivo vigiado",
+                "conta": "conta", "servico": "serviço", "syscall": "chamada do sistema", "anomalia": "anomalia",
+                "config_auditoria": "config. da auditoria", "daemon_auditoria": "auditd"}
+
+
+def _detalhe(e):
+    if e["tipo"] == "teclas":
+        return (e.get("teclas") or "").strip()
+    if e["tipo"] == "privilegio" and e.get("conta_destino"):
+        return "%s → %s" % (e.get("programa") or "", e["conta_destino"])
+    if e["tipo"] == "arquivo" and e.get("operacao"):
+        return "%s: %s" % (e["operacao"], e.get("cmd") or "")
+    return e.get("cmd") or e.get("exe") or ""
+
+
+CSS_INVESTIGACAO = """
+*{box-sizing:border-box}
+body{font:14px/1.5 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#1b2430;background:#fff;margin:0;padding:32px;max-width:1100px;margin:auto}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:32px 0 10px;padding-bottom:4px;border-bottom:2px solid #1b2430}
+.sutil{color:#5b6778;font-size:12px}
+.fatos{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:16px}
+.fatos div{border:1px solid #d5dbe3;border-radius:6px;padding:8px 10px}
+.fatos span{display:block;font-size:11px;color:#5b6778;text-transform:uppercase;letter-spacing:.03em}
+.aviso{border-left:4px solid #b42318;background:#fef3f2;padding:8px 12px;margin:6px 0}
+.aviso.media{border-color:#b54708;background:#fffaeb}.aviso.ok{border-color:#067647;background:#ecfdf3}
+.term{background:#f4f6f9;border:1px solid #d5dbe3;border-radius:6px;padding:8px 0;font:13px/1.6 ui-monospace,Menlo,Consolas,monospace}
+.term div{padding:0 12px;white-space:pre-wrap;word-break:break-all}
+.term .root{background:#fdecec}.term .h{color:#5b6778;margin-right:10px}.term .p{color:#067647;margin-right:6px}.term .root .p{color:#b42318}
+pre{background:#f4f6f9;border:1px solid #d5dbe3;border-radius:6px;padding:10px 12px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;margin:6px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #e3e7ed;vertical-align:top}
+th{font-size:11px;text-transform:uppercase;color:#5b6778}
+td.cmd{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+td.n{white-space:nowrap}
+.selo{display:inline-block;margin-left:8px;padding:0 6px;border-radius:4px;font:11px/18px -apple-system,Arial,sans-serif;white-space:nowrap}
+.selo.alto{background:#b42318;color:#fff}.selo.atencao{background:#fdb022;color:#1b2430}
+code{font:12px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+footer{margin-top:40px;font-size:12px;color:#5b6778}
+tr,.term div,.aviso{break-inside:avoid}
+@media print{body{padding:0}h2{break-after:avoid}}
+"""
+
+
+def investigacao_html(s, integ, quem, gerado, sha_dados, dados_json):
+    evs = s["eventos"]
+    usuario = next((e["usuario"] for e in evs if e.get("usuario") and e["usuario"] != "unset"), "?")
+    origem = next((e["origem"] for e in evs if e.get("origem")), "local")
+    digitados = [e for e in evs if e["tipo"] == "exec" and not _automatico(e)]
+    autos = [e for e in evs if e["tipo"] == "exec" and _automatico(e)]
+    teclas = [e for e in evs if e["tipo"] == "teclas"]
+    root = [e for e in digitados if e.get("usuario_efetivo") == "root" and usuario != "root"]
+    perigosos = [e for e in evs if e.get("perigo")]
+    trocas = sorted({"%s → %s" % (e.get("programa") or "?", e.get("conta_destino") or "?") for e in evs if e["tipo"] == "privilegio"})
+    alertas = [a for a in s["alertas"] if a.get("severidade") != "info"]
+    host_curto = s["host"].split(".")[0]
+    p = []
+    p.append('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">'
+             '<meta name="viewport" content="width=device-width,initial-scale=1">'
+             '<title>Investigação: sessão %s de %s em %s</title><style>%s</style></head><body>'
+             % (_e(s["ses"]), _e(usuario), _e(s["host"]), CSS_INVESTIGACAO))
+    p.append('<h1>Investigação da sessão #%s de %s em %s</h1>' % (_e(s["ses"]), _e(usuario), _e(s["host"])))
+    p.append('<div class="sutil">Gerado em %s (%s) por %s, na central de auditoria %s.</div>'
+             % (_e(_hora_completa(gerado)), _e(time.strftime("%Z")), _e(quem), _e(VERSAO)))
+    p.append('<div class="fatos">')
+    for rot, val in (("Início", _hora_completa(evs[0]["ts"]) if evs else "-"),
+                     ("Última atividade", _hora_completa(evs[-1]["ts"]) if evs else "-"),
+                     ("Origem do acesso", origem), ("Comandos digitados", len(digitados)),
+                     ("Digitados como root", len(root)), ("Comandos perigosos", len(perigosos)),
+                     ("Trocas de usuário", ", ".join(trocas) or "nenhuma"), ("Alertas", len(alertas)),
+                     ("Automáticos e sistema", len(autos)), ("Boot", (s.get("boot_id") or "?")[:8])):
+        p.append('<div><span>%s</span>%s</div>' % (_e(rot), _e(val)))
+    p.append('</div>')
+
+    # integridade primeiro: é o que diz se dá para confiar no resto
+    p.append('<h2>Integridade</h2>')
+    if integ["integro"]:
+        p.append('<div class="aviso ok">Os %d eventos desta sessão conferem com a cadeia de hashes enviada pelo agente: '
+                 'nenhum foi alterado no banco da central e cada um aponta para o anterior.</div>' % integ["eventos"])
+    else:
+        p.append('<div class="aviso">A conferência encontrou problemas nos eventos desta sessão. Trate o conteúdo abaixo com cuidado.</div>')
+        p.append('<pre>%s</pre>' % _e("\n".join(integ["problemas"])))
+
+    p.append('<h2>Alertas</h2>')
+    if alertas:
+        p.append('<table><thead><tr><th>Quando</th><th>Gravidade</th><th>Alerta</th><th>Visto</th></tr></thead><tbody>')
+        for a in alertas:
+            visto = ("%s em %s" % (a.get("reconhecido_por") or "?", _hora_completa(a.get("reconhecido_em")))
+                     if a.get("reconhecido") else "pendente")
+            p.append('<tr><td class="n">%s</td><td>%s</td><td>%s%s</td><td>%s</td></tr>'
+                     % (_e(_hora_completa(a["ts"])), _e(a["severidade"]), _e(a["titulo"]),
+                        ('<div class="sutil">nota: %s</div>' % _e(a["nota"])) if a.get("nota") else "", _e(visto)))
+        p.append('</tbody></table>')
+    else:
+        p.append('<p class="sutil">Nenhum alerta nesta sessão.</p>')
+
+    p.append('<h2>Comandos digitados</h2>')
+    p.append('<p class="sutil">Na ordem em que foram executados. Linhas em vermelho rodaram como root.</p>')
+    if digitados:
+        p.append('<div class="term">')
+        for e in digitados:
+            quem_sh = e.get("usuario_real") or e.get("usuario_efetivo") or usuario
+            r = (e.get("usuario_efetivo") or quem_sh) == "root"
+            falha = e.get("sucesso") in (0, False)
+            p.append('<div class="%s"><span class="h">%s</span><span class="p">%s@%s:%s%s</span>%s%s%s</div>'
+                     % ("root" if r else "", _e(_so_hora(e["ts"])), _e(quem_sh), _e(host_curto), _e(e.get("cwd") or "?"),
+                        "#" if quem_sh == "root" else "$", _e(e.get("cmd")), " ✗ (terminou com erro)" if falha else "",
+                        _selo(e.get("perigo"))))
+        p.append('</div>')
+    else:
+        p.append('<p class="sutil">Nenhum comando digitado.</p>')
+
+    p.append('<h2>Teclas gravadas</h2>')
+    if teclas:
+        for e in teclas:
+            p.append('<div class="sutil">%s · digitado como %s%s</div><pre>%s</pre>'
+                     % (_e(_hora_completa(e["ts"])), _e(e.get("usuario_real")), (" no " + _e(e.get("comm"))) if e.get("comm") else "",
+                        _e((e.get("teclas") or "").strip())))
+    else:
+        p.append('<p class="sutil">Nada gravado pelo TTY nesta sessão (o pam_tty_audit grava ao fim de cada shell).</p>')
+
+    p.append('<h2>Automáticos e do sistema</h2>')
+    if autos:
+        p.append('<table><thead><tr><th>Quando</th><th>Como</th><th>Veio de</th><th>Comando</th></tr></thead><tbody>')
+        for e in autos:
+            via = "login" if e.get("via") == "login" else (e.get("via") or ("sistema" if e.get("origem_cmd") == "sistema" else "-"))
+            p.append('<tr><td class="n">%s</td><td>%s</td><td class="cmd">%s</td><td class="cmd">%s%s</td></tr>'
+                     % (_e(_so_hora(e["ts"])), _e(e.get("usuario_efetivo")), _e(via), _e(e.get("cmd")), _selo(e.get("perigo"))))
+        p.append('</tbody></table>')
+    else:
+        p.append('<p class="sutil">Nenhum.</p>')
+
+    p.append('<h2>Linha do tempo completa</h2>')
+    p.append('<table><thead><tr><th>Quando</th><th>Tipo</th><th>Como</th><th>Detalhe</th><th>Hash</th></tr></thead><tbody>')
+    for e in evs:
+        como = e.get("usuario_efetivo") if e["tipo"] == "exec" else e.get("usuario_real")
+        p.append('<tr><td class="n">%s</td><td>%s%s</td><td>%s</td><td class="cmd">%s</td><td><code>%s</code></td></tr>'
+                 % (_e(_hora_completa(e["ts"])), _e(ROTULOS_TIPO.get(e["tipo"], e["tipo"])),
+                    " (automático)" if e["tipo"] == "exec" and _automatico(e) else "", _e(como),
+                    _e(_detalhe(e)[:600]), _e((e.get("hash") or "")[:12])))
+    p.append('</tbody></table>')
+
+    p.append('<footer><p>Os dados originais de cada evento, como o agente mandou, vão no bloco JSON no fim deste arquivo '
+             '(veja o código-fonte da página). SHA-256 dos dados (JSON com as chaves em ordem e sem espaços): <code>%s</code>. O mesmo valor sai no campo '
+             '<code>sha256_dados</code> de <code>sudo auditoria exportar %s %s --formato json</code>, enquanto os '
+             'eventos estiverem no banco.</p></footer>' % (_e(sha_dados), _e(s["host"]), _e(s["ses"])))
+    # os dados brutos vão junto, sem virar código: o navegador não executa application/json
+    # ("<" vira \\u003c: o JSON é o mesmo, e nada dentro dele fecha ou abre tag)
+    p.append('<script type="application/json" id="dados">%s</script>' % dados_json.replace("<", "\\u003c"))
+    p.append('</body></html>')
+    return "\n".join(p)
 
 
 # --------------------------------------------------------------------------
@@ -1219,9 +1450,21 @@ class Manipulador(http.server.BaseHTTPRequestHandler):
             if u.path == "/saude":
                 return self._json({"ok": True, "versao": VERSAO})
             if u.path.startswith("/api/"):
-                if not self._logado():
+                quem = self._logado()
+                if not quem:
                     return self._json({"erro": "faça login"}, 401)
                 n = self.nucleo
+                if u.path == "/api/v1/sessao/exportar":
+                    nome, tipo, corpo = n.exportar_sessao(q["host"], q["ses"], q.get("boot"), q.get("formato", "html"), quem)
+                    self.send_response(200)
+                    self.send_header("Content-Type", tipo)
+                    self.send_header("Content-Length", str(len(corpo)))
+                    self.send_header("Content-Disposition", 'attachment; filename="%s"' % nome)
+                    self.send_header("Cache-Control", "no-store")
+                    self._seguranca()
+                    self.end_headers()
+                    self.wfile.write(corpo)
+                    return
                 rotas = {
                     "/api/v1/eventos": lambda: n.buscar(q, q.get("limite", 200)),
                     "/api/v1/sessoes": lambda: n.sessoes(q, q.get("limite", 200)),
@@ -1249,6 +1492,8 @@ class Manipulador(http.server.BaseHTTPRequestHandler):
             self._seguranca()
             self.end_headers()
             self.wfile.write(corpo)
+        except Erro as e:
+            self._json({"erro": str(e)}, e.codigo)
         except (ValueError, KeyError) as e:
             self._json({"erro": "parâmetro inválido: %s" % e}, 400)
         except Exception:
@@ -1355,6 +1600,13 @@ def main():
     se.add_argument("ses", type=int, help="número da sessão (coluna ses do comando sessoes)")
     se.add_argument("--boot")
     se.add_argument("--teclas", action="store_true", help="mostra só o que foi digitado")
+    ex = sub.add_parser("exportar", help="gera o arquivo de uma investigação (HTML para ler/imprimir, JSON para guardar)")
+    ex.add_argument("host")
+    ex.add_argument("ses", type=int, help="número da sessão (coluna ses do comando sessoes)")
+    ex.add_argument("--boot")
+    ex.add_argument("--formato", choices=("html", "json"), default="html")
+    ex.add_argument("-o", "--saida", help="arquivo de saída (padrão: a tela; use > arquivo.html)")
+    ex.add_argument("--por", default=os.environ.get("SUDO_USER") or os.environ.get("USER") or "cli")
     al = sub.add_parser("alertas")
     for o in ("severidade", "host", "desde", "ate", "regra", "usuario", "texto"):
         al.add_argument("--" + o)
@@ -1445,6 +1697,19 @@ def main():
                 print("%s  %-8s %-6s %s %s" % (hora(e["ts"]), e["tipo"], como or "", marca, e["cmd"] or ""))
         for al_ in s["alertas"]:
             print("ALERTA %s: %s" % (al_["severidade"], al_["titulo"]))
+    elif a.cmd == "exportar":
+        try:
+            nome, _, corpo = nucleo.exportar_sessao(a.host, a.ses, a.boot, a.formato, a.por)
+        except Erro as e:
+            sys.exit(str(e))
+        if a.saida:
+            with open(a.saida, "wb") as f:
+                f.write(corpo)
+            print("investigação salva em %s" % a.saida, file=sys.stderr)
+        else:
+            sys.stdout.buffer.write(corpo)
+            if sys.stdout.isatty():
+                print("\n(dica: sudo auditoria exportar %s %s > %s)" % (a.host, a.ses, nome), file=sys.stderr)
     elif a.cmd == "alertas":
         r = nucleo.alertas(vars(a), a.limite)
         for l in r:
