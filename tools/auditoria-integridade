@@ -67,12 +67,22 @@ try:
 
         finais = {}
 
+        # Retencao: o comeco de cada cadeia pode ter sido apagado de proposito.
+        # A ancora guarda ate onde foi e o hash do ultimo evento apagado.
+        ancoras = {}
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retencao'").fetchone():
+            for a in con.execute("SELECT host, epoca, ate_seq, hash FROM retencao"):
+                ancoras[(a["host"], a["epoca"])] = (a["ate_seq"], a["hash"])
+
         for grupo in grupos:
             host = grupo["host"]
             epoca = grupo["epoca"]
 
             seq_esperada = 1
             hash_anterior = GENESIS
+            if (host, epoca) in ancoras:
+                ate_seq, hash_anterior = ancoras[(host, epoca)]
+                seq_esperada = ate_seq + 1
             quantidade = 0
             erros_antes = problemas
 
@@ -123,7 +133,10 @@ try:
             print("Eventos:", quantidade)
 
             if problemas == erros_antes:
-                print("[OK] Cadeia integra desde GENESIS")
+                if (host, epoca) in ancoras:
+                    print("[OK] Cadeia integra desde a retencao (antes do seq %d foi apagado de proposito)" % (ancoras[(host, epoca)][0] + 1))
+                else:
+                    print("[OK] Cadeia integra desde GENESIS")
 
         print()
         print("========== CONTROLE DOS HOSTS ==========")
@@ -150,7 +163,8 @@ try:
                     print("[INFO]", nome, "- sem eventos")
                 continue
 
-            esperado = finais.get((nome, epoca))
+            # se a retencao apagou a cadeia inteira (servidor parado ha mais tempo), vale a ancora
+            esperado = finais.get((nome, epoca)) or ancoras.get((nome, epoca))
 
             if esperado is None:
                 falha(f"Cadeia atual ausente: {nome}")

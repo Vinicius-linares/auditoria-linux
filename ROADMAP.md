@@ -27,7 +27,7 @@ Detalhes em [CHANGELOG.md](CHANGELOG.md).
 ## Versoes futuras
 
 - [ ] Compatibilidade com SUSE Linux Enterprise.
-- [ ] Retencao segura de eventos.
+- [x] Retencao segura de eventos (14 dias, com ancora de integridade).
 - [ ] Rollback automatico.
 - [ ] Arquitetura distribuida.
 - [ ] Integracao com ferramentas de monitoramento.

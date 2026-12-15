@@ -230,7 +230,7 @@ O modelo é: **o root do servidor consegue parar a auditoria daquele servidor, m
 | Para ou mata o auditd | Alerta pelo próprio evento de parada e pelo pulso ("auditd parado"). **O que for feito depois, até o auditd voltar, não chega à central.** Veja Limites. |
 | Reinicia o servidor para soltar o `-e 2` | Alerta de reinício (novo boot_id). |
 
-Os eventos ficam no servidor só até a central confirmar o recebimento (normalmente 2 segundos).
+Os eventos ficam no servidor só até a central confirmar o recebimento (normalmente 2 segundos). Na central, ficam 14 dias (`retencao_dias` no `central.conf`) e depois são apagados sozinhos, sem quebrar a verificação de integridade.
 
 ## Limites (leia antes de confiar)
 

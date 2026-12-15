@@ -119,12 +119,30 @@ compara as regras carregadas com o `/etc/audit/audit.rules`.
 - Linha de comando: `alertas --regra --ate --pendentes --usuario --texto` e
   `reconhecer [IDS] [--regra --host ...] [--nota] [--reabrir]`.
 
+### Retenção de eventos (14 dias)
+
+A central apaga sozinha, uma vez por hora, os eventos com mais de 14 dias
+(`retencao_dias = 14` no `central.conf`; `0` desliga). Assim o banco para de crescer
+sem fim.
+
+Apagar o começo de uma cadeia não quebra a verificação de integridade: antes de apagar,
+a central guarda o número e o hash do último evento removido de cada cadeia (tabela
+`retencao`). O `verificar`, o `auditoria-integridade` e a caixa de integridade da
+investigação exportada continuam a cadeia a partir desse ponto. Se alguém apagar
+eventos dentro dos 14 dias, ou mexer nesse ponto guardado, a quebra aparece como antes.
+
+- Alertas reconhecidos com mais de 14 dias também são apagados. Alertas pendentes
+  ficam até alguém reconhecer.
+- `auditoria retencao` aplica a limpeza na hora e mostra quantos eventos saíram.
+- O arquivo do SQLite não diminui de tamanho: o espaço liberado é reaproveitado pelos
+  eventos novos.
+
 ### Testes
 
-De 31 para 50 testes: classificação digitado/automático (amostra real, scripts,
+De 31 para 57 testes: classificação digitado/automático (amostra real, scripts,
 `sudo` com `use_pty`, linhas repetidas de `sudo`/`su`/`exec`, subshells, cron, sistema), leitura x alteração de arquivos,
 serviços oneshot, consultas de conta, programa travado, regras esperadas com recarga,
-reconhecimento em lote pelo painel, exportação de investigação (com adulteração detectada e comando com HTML) e migração de banco antigo.
+reconhecimento em lote pelo painel, exportação de investigação (com adulteração detectada e comando com HTML), retenção de 14 dias (cadeia íntegra depois da limpeza, adulteração dentro e fora da retenção) e migração de banco antigo.
 
 ### Como atualizar
 
@@ -151,8 +169,13 @@ Na central:
 ```bash
 install -m 755 central/auditoria_central.py /opt/auditoria-central/auditoria_central.py
 cp central/web/* /opt/auditoria-central/web/
+install -m 750 tools/auditoria tools/auditoria-integridade /usr/local/sbin/
+sed -i 's/^retencao_dias = .*/retencao_dias = 14/' /etc/auditoria-central/central.conf
 systemctl restart auditoria-central
 ```
+
+Centrais instaladas antes desta versão têm `retencao_dias = 365` escrito no
+`central.conf`; o `sed` acima troca para 14.
 
 Na primeira subida a central acrescenta as colunas novas ao banco e classifica os
 comandos antigos em segundo plano. Faça o backup antes (`auditoria-backup`).

@@ -46,6 +46,7 @@ auditoria status
 | auditoria sessoes | Consultar sessões |
 | auditoria sessao | Investigar uma sessão |
 | auditoria alertas | Consultar alertas |
+| auditoria retencao | Apagar agora eventos com mais de `retencao_dias` (padrão 14) |
 
 ---
 
@@ -496,7 +497,7 @@ Nunca versionar:
 
 - Versão validada inicialmente em Ubuntu 24.04.
 - Compatibilidade SUSE ainda não validada.
-- Retenção automática dos eventos não implementada.
+- Eventos ficam na central por 14 dias (`retencao_dias`). Para guardar mais tempo, aumente o valor ou mantenha os backups diários em outro lugar.
 - Rollback automático em caso de falha não implementado.
 - Recuperação completa da aplicação ainda não validada.
 - Testes de desempenho sob carga pendentes.

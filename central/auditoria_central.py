@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS alertas (
   usuario TEXT, boot_id TEXT, ses INTEGER, reconhecido INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_al_ts ON alertas(ts);
+-- Retenção: até onde cada cadeia foi apagada e o hash do último evento apagado (âncora da verificação)
+CREATE TABLE IF NOT EXISTS retencao (
+  host TEXT NOT NULL, epoca TEXT NOT NULL, ate_seq INTEGER NOT NULL, hash TEXT NOT NULL,
+  apagados INTEGER NOT NULL DEFAULT 0, atualizado REAL, PRIMARY KEY(host, epoca)
+);
 """
 
 # Colunas novas (v1.1.1). Bancos antigos ganham as colunas na primeira abertura.
@@ -863,6 +868,7 @@ class Nucleo:
     def vigiar(self):
         """Thread: alerta quando um servidor para de mandar pulsos."""
         limite = self.conf["limite_sem_contato"]
+        ultima_limpeza = 0
         while True:
             time.sleep(15)
             try:
@@ -872,11 +878,61 @@ class Nucleo:
                         if mudo:
                             self._condicao(h["nome"], "sem_contato", True, "alta",
                                            "%s sem contato há mais de %ds (agente parado, rede ou servidor desligado)" % (h["nome"], limite))
-                    dias = self.conf["retencao_dias"]
-                    if dias:
-                        self.db.con().execute("DELETE FROM eventos WHERE ts < ?", (time.time() - dias * 86400,))
             except Exception:
                 log.exception("falha no vigia")
+            if time.time() - ultima_limpeza >= 3600:
+                ultima_limpeza = time.time()
+                try:
+                    r = self.aplicar_retencao()
+                    if r["eventos"] or r["alertas"]:
+                        log.info("retenção de %d dias: %d eventos e %d alertas reconhecidos apagados",
+                                 r["dias"], r["eventos"], r["alertas"])
+                except Exception:
+                    log.exception("falha na retenção")
+
+    def aplicar_retencao(self, agora=None):
+        """Apaga eventos mais velhos que retencao_dias.
+
+        Só apaga o começo de cada cadeia (host + época), nunca um pedaço do meio, e guarda o hash do
+        último evento apagado. Assim a verificação continua provando que o primeiro evento que ficou
+        é a continuação exata do que a retenção apagou, e qualquer outra remoção aparece como problema.
+        Alertas antigos só saem depois de reconhecidos; os pendentes ficam até alguém olhar."""
+        dias = self.conf.get("retencao_dias") or 0
+        res = {"dias": dias, "eventos": 0, "alertas": 0}
+        if dias <= 0:
+            return res
+        corte = (agora or time.time()) - dias * 86400
+        with self.db.escrita:
+            c = self.db.con()
+            for g in self.db.q("SELECT host, epoca FROM eventos GROUP BY host, epoca HAVING MIN(ts) < ?", (corte,)):
+                novo = c.execute("SELECT MIN(seq) FROM eventos WHERE host=? AND epoca=? AND ts >= ?",
+                                 (g["host"], g["epoca"], corte)).fetchone()[0]
+                if novo is None:
+                    ate = c.execute("SELECT MAX(seq) FROM eventos WHERE host=? AND epoca=?", (g["host"], g["epoca"])).fetchone()[0]
+                else:
+                    ate = novo - 1
+                ultimo = c.execute("SELECT hash FROM eventos WHERE host=? AND epoca=? AND seq=?",
+                                   (g["host"], g["epoca"], ate)).fetchone()
+                if not ultimo:
+                    continue
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    n = c.execute("DELETE FROM eventos WHERE host=? AND epoca=? AND seq <= ?",
+                                  (g["host"], g["epoca"], ate)).rowcount
+                    c.execute("INSERT INTO retencao(host, epoca, ate_seq, hash, apagados, atualizado) VALUES(?,?,?,?,?,?) "
+                              "ON CONFLICT(host, epoca) DO UPDATE SET ate_seq=excluded.ate_seq, hash=excluded.hash, "
+                              "apagados=retencao.apagados + excluded.apagados, atualizado=excluded.atualizado",
+                              (g["host"], g["epoca"], ate, ultimo["hash"], n, time.time()))
+                    c.execute("COMMIT")
+                except Exception:
+                    c.execute("ROLLBACK")
+                    raise
+                res["eventos"] += n
+            res["alertas"] = c.execute("DELETE FROM alertas WHERE ts < ? AND reconhecido=1", (corte,)).rowcount
+        return res
+
+    def _ancora(self, host, epoca):
+        return self.db.um("SELECT ate_seq, hash, apagados FROM retencao WHERE host=? AND epoca=?", (host, epoca))
 
     # ---- consultas ----
     def buscar(self, f, limite=200):
@@ -1001,10 +1057,14 @@ class Nucleo:
             if a:
                 if a["hash"] != r["hash_anterior"]:
                     problemas.append("seq %d não aponta para o hash do seq %d" % (r["seq"], r["seq"] - 1))
+            elif (self._ancora(host, r["epoca"]) or {"ate_seq": None})["ate_seq"] == r["seq"] - 1:
+                if self._ancora(host, r["epoca"])["hash"] != r["hash_anterior"]:
+                    problemas.append("seq %d não continua o último evento apagado pela retenção" % r["seq"])
             else:
                 if r["epoca"] not in inicio:
-                    inicio[r["epoca"]] = self.db.um("SELECT MIN(seq) m FROM eventos WHERE host=? AND epoca=?",
-                                                    (host, r["epoca"]))["m"]
+                    anc = self._ancora(host, r["epoca"])   # com retenção, a cadeia tem de começar logo depois da âncora
+                    inicio[r["epoca"]] = anc["ate_seq"] + 1 if anc else self.db.um(
+                        "SELECT MIN(seq) m FROM eventos WHERE host=? AND epoca=?", (host, r["epoca"]))["m"]
                 if r["seq"] != inicio[r["epoca"]]:
                     problemas.append("seq %d: o evento anterior (seq %d) não está no banco" % (r["seq"], r["seq"] - 1))
         return {"eventos": len(brutos), "integro": not problemas, "problemas": problemas[:50]}
@@ -1116,6 +1176,9 @@ class Nucleo:
         for nome in hosts:
             for ep in self.db.q("SELECT DISTINCT epoca FROM eventos WHERE host=?", (nome,)):
                 ant_seq, ant_hash, total, problemas = None, None, 0, []
+                anc = self._ancora(nome, ep["epoca"])
+                if anc:
+                    ant_seq, ant_hash = anc["ate_seq"], anc["hash"]
                 for r in self.db.con().execute("SELECT id, seq, dados, hash, hash_anterior FROM eventos WHERE host=? AND epoca=? ORDER BY seq",
                                                (nome, ep["epoca"])):
                     total += 1
@@ -1128,7 +1191,8 @@ class Nucleo:
                         elif r["hash_anterior"] != ant_hash:
                             problemas.append("seq %d não aponta para o hash do seq %d" % (r["seq"], ant_seq))
                     ant_seq, ant_hash = r["seq"], r["hash"]
-                rel.append({"host": nome, "epoca": ep["epoca"], "eventos": total, "integro": not problemas, "problemas": problemas[:50]})
+                rel.append({"host": nome, "epoca": ep["epoca"], "eventos": total, "integro": not problemas, "problemas": problemas[:50],
+                            "apagados_retencao": anc["apagados"] if anc else 0})
         return rel
 
     def resumo(self):
@@ -1519,7 +1583,7 @@ def carregar_conf(caminho):
         "escutar": c.get("escutar", "0.0.0.0"), "porta": c.getint("porta", 8443),
         "banco": c.get("banco", "/var/lib/auditoria-central/auditoria.db"),
         "certificado": c.get("certificado", ""), "chave_tls": c.get("chave_tls", ""),
-        "retencao_dias": c.getint("retencao_dias", 365), "limite_sem_contato": c.getint("limite_sem_contato", 120),
+        "retencao_dias": c.getint("retencao_dias", 14), "limite_sem_contato": c.getint("limite_sem_contato", 120),
         "usuario": p.get("usuario", "admin"), "senha_hash": p.get("senha_hash", ""),
         "segredo_sessao": p.get("segredo_sessao", ""),
         # serviços cujo fim gera alerta (separados por espaço); os oneshot de backup/healthcheck ficam de fora
@@ -1540,7 +1604,7 @@ def iniciar(caminho, args):
     cp = configparser.ConfigParser(interpolation=None)
     cp["central"] = {"escutar": "0.0.0.0", "porta": str(args.porta), "banco": args.banco,
                      "certificado": args.certificado or "", "chave_tls": args.chave_tls or "",
-                     "retencao_dias": "365", "limite_sem_contato": "120"}
+                     "retencao_dias": "14", "limite_sem_contato": "120"}
     cp["painel"] = {"usuario": args.usuario, "senha_hash": hash_senha(senha), "segredo_sessao": secrets.token_hex(32)}
     d = os.path.dirname(caminho)
     if d:
@@ -1627,6 +1691,7 @@ def main():
     rcl.add_argument("--tudo", action="store_true", help="refaz também os já classificados")
     v = sub.add_parser("verificar")
     v.add_argument("--host")
+    sub.add_parser("retencao", help="apaga agora os eventos mais velhos que retencao_dias (a central também faz isso de hora em hora)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -1732,11 +1797,19 @@ def main():
                           else "sem quantidade fixa (usa a maior quantidade estável como referência)"))
     elif a.cmd == "reclassificar":
         print("%d comandos classificados" % nucleo.reclassificar(a.host, a.tudo))
+    elif a.cmd == "retencao":
+        r = nucleo.aplicar_retencao()
+        if not r["dias"]:
+            print("retenção desligada (retencao_dias = 0): nada foi apagado")
+        else:
+            print("retenção de %d dias: %d eventos e %d alertas reconhecidos apagados" % (r["dias"], r["eventos"], r["alertas"]))
     elif a.cmd == "verificar":
         r = nucleo.verificar(a.host)
         ok = True
         for l in r:
-            print("%-20s época %s  %6d eventos  %s" % (l["host"], l["epoca"], l["eventos"], "ÍNTEGRO" if l["integro"] else "PROBLEMAS"))
+            extra = ("  (%d antigos apagados pela retenção)" % l["apagados_retencao"]) if l.get("apagados_retencao") else ""
+            print("%-20s época %s  %6d eventos  %s%s" % (l["host"], l["epoca"], l["eventos"],
+                                                         "ÍNTEGRO" if l["integro"] else "PROBLEMAS", extra))
             for p in l["problemas"]:
                 print("    - " + p)
             ok = ok and l["integro"]

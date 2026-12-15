@@ -323,6 +323,77 @@ class TestExportar(unittest.TestCase):
             self.n.exportar_sessao("srv1", 12345)
 
 
+class TestRetencao(unittest.TestCase):
+    """Retenção: só o começo da cadeia sai, a âncora guarda o hash e a verificação continua valendo."""
+    T0 = 1_700_000_000.0
+
+    def setUp(self):
+        self.n, self.d = nucleo_novo()
+        self.n.conf["retencao_dias"] = 14
+        self.sp = ag.Spool(os.path.join(self.d, "spool.db"), "srv1")
+        base = {"tipo": "exec", "auid": 1000, "usuario": "vinicius", "ses": 7, "boot_id": "b", "tty": "pts0", "sucesso": True,
+                "usuario_real": "vinicius", "usuario_efetivo": "vinicius", "ppid": 1}
+        # 20 dias, um comando por dia, todos na mesma sessão
+        evs = [dict(base, ts=self.T0 + i * 86400, pid=1000 + i, argv=["ls", str(i)], cmd="ls %d" % i) for i in range(20)]
+        self.n.receber_eventos(self.n.db.um("SELECT * FROM hosts WHERE nome='srv1'"), {"host": "srv1", "eventos": lote(self.sp, evs)})
+        self.agora = self.T0 + 20 * 86400
+
+    def seqs(self):
+        return [r["seq"] for r in self.n.db.q("SELECT seq FROM eventos ORDER BY seq")]
+
+    def test_apaga_so_o_que_passou_de_14_dias(self):
+        r = self.n.aplicar_retencao(agora=self.agora)
+        self.assertEqual(r["eventos"], 6)                  # dias 0 a 5 têm mais de 14 dias
+        self.assertEqual(self.seqs(), list(range(7, 21)))
+        v = self.n.verificar("srv1")[0]
+        self.assertTrue(v["integro"], v["problemas"])
+        self.assertEqual(v["apagados_retencao"], 6)
+        # rodar de novo não apaga mais nada e a âncora continua certa
+        self.assertEqual(self.n.aplicar_retencao(agora=self.agora)["eventos"], 0)
+        self.assertTrue(self.n.verificar("srv1")[0]["integro"])
+
+    def test_sessao_exportada_continua_integra(self):
+        self.n.aplicar_retencao(agora=self.agora)
+        _, _, corpo = self.n.exportar_sessao("srv1", 7, formato="json")
+        integ = json.loads(corpo)["integridade"]
+        self.assertTrue(integ["integro"], integ["problemas"])
+        self.assertEqual(integ["eventos"], 14)
+
+    def test_apagar_fora_da_retencao_aparece(self):
+        self.n.aplicar_retencao(agora=self.agora)
+        self.n.db.con().execute("DELETE FROM eventos WHERE seq=7")     # alguém apagou o primeiro que devia ficar
+        v = self.n.verificar("srv1")[0]
+        self.assertFalse(v["integro"])
+        self.assertIn("lacuna", v["problemas"][0])
+        _, _, corpo = self.n.exportar_sessao("srv1", 7, formato="json")
+        self.assertFalse(json.loads(corpo)["integridade"]["integro"])
+
+    def test_ancora_trocada_aparece(self):
+        self.n.aplicar_retencao(agora=self.agora)
+        self.n.db.con().execute("UPDATE retencao SET hash='0' || substr(hash, 2)")
+        self.assertFalse(self.n.verificar("srv1")[0]["integro"])
+
+    def test_alertas_pendentes_ficam(self):
+        c = self.n.db.con()
+        c.execute("DELETE FROM alertas")
+        c.execute("INSERT INTO alertas(ts, host, severidade, regra, titulo, reconhecido) VALUES(?, 'srv1', 'alta', 'x', 'velho visto', 1)", (self.T0,))
+        c.execute("INSERT INTO alertas(ts, host, severidade, regra, titulo, reconhecido) VALUES(?, 'srv1', 'alta', 'x', 'velho pendente', 0)", (self.T0,))
+        c.execute("INSERT INTO alertas(ts, host, severidade, regra, titulo, reconhecido) VALUES(?, 'srv1', 'alta', 'x', 'novo visto', 1)", (self.agora,))
+        self.assertEqual(self.n.aplicar_retencao(agora=self.agora)["alertas"], 1)
+        self.assertEqual(sorted(r["titulo"] for r in self.n.db.q("SELECT titulo FROM alertas")), ["novo visto", "velho pendente"])
+
+    def test_desligada_nao_apaga(self):
+        self.n.conf["retencao_dias"] = 0
+        self.assertEqual(self.n.aplicar_retencao(agora=self.agora)["eventos"], 0)
+        self.assertEqual(len(self.seqs()), 20)
+
+    def test_padrao_e_14_dias(self):
+        conf = os.path.join(self.d, "c.conf")
+        with open(conf, "w") as f:
+            f.write("[central]\n[painel]\n")
+        self.assertEqual(ce.carregar_conf(conf)["retencao_dias"], 14)
+
+
 class TestPerigosos(unittest.TestCase):
     CASOS = {
         "rm -rf /": "alto", "sudo rm -rf /etc": "alto", "/usr/bin/rm -r -f /home": "alto",
