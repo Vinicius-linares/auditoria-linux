@@ -9,3 +9,6 @@ __pycache__/
 agente.conf
 central.conf
 node_modules/
+# investigações exportadas têm dados reais dos servidores
+investigacao*.html
+investigacao*.json
