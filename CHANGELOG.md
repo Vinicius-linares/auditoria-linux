@@ -27,7 +27,7 @@ exatamente os que aparecem nas teclas gravadas pelo `pam_tty_audit`.
 
 Bancos antigos são migrados sozinhos (colunas novas) e os comandos já guardados são
 classificados em segundo plano quando a central sobe. Para refazer na mão:
-`auditoria_central.py reclassificar`.
+`sudo auditoria reclassificar` (ou `auditoria_central.py reclassificar`).
 
 ### Falsos alertas corrigidos
 

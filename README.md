@@ -201,7 +201,7 @@ Ler arquivos da auditoria (`cat`, `less`, `grep`, copiar o log para outro lugar)
 
 Alertas de "servidor" (sem contato, auditd parado, regras abaixo do esperado) fecham sozinhos com um alerta `..._ok` quando a situação volta ao normal. Falta de regras só alerta se aparecer em dois pulsos seguidos, para não disparar durante um `augenrules --load`. A quantidade esperada pode ser fixada por servidor com `auditoria_central.py regras-esperadas SERVIDOR N` (ou pelo painel).
 
-No painel os alertas podem ser filtrados por período, tipo, usuário e texto, e reconhecidos um a um, por tipo e servidor ("Parecidos") ou a lista inteira, com observação. Fica registrado quem reconheceu e quando, e dá para reabrir. Pela linha de comando: `auditoria_central.py reconhecer --regra contas --host srv-web --nota "manutenção"`.
+No painel os alertas podem ser filtrados por período, tipo, usuário e texto, e reconhecidos um a um, por tipo e servidor ("Parecidos") ou a lista inteira, com observação. Fica registrado quem reconheceu e quando, e dá para reabrir. Pela linha de comando: `sudo auditoria reconhecer --regra contas --host srv-web --nota "manutenção"`.
 
 Para receber alertas por e-mail, Telegram ou Slack, o caminho mais simples hoje é um script que consulta `GET /api/v1/alertas` periodicamente; isso ainda não vem pronto.
 
