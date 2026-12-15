@@ -124,3 +124,7 @@ tr.auto, li.auto > code, li.auto > .como { opacity: .55; }
 .t-linha.perigo-alto { box-shadow: inset 4px 0 0 #ffcf3f; background: rgba(255, 207, 63, .16); }
 .t-linha.perigo-atencao { box-shadow: inset 4px 0 0 #e0b24a; }
 .t-linha.perigo-alto .t-cmd { color: #fff3c4; font-weight: 600; }
+
+.term-acoes { display: flex; gap: 12px; align-items: center; }
+.ordem-btn { background: transparent; border: 1px solid #3a4658; color: #93a3b8; border-radius: 4px; font-size: 12px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+.ordem-btn:hover { color: #e6edf6; border-color: #5b6b82; }

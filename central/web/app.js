@@ -3,7 +3,15 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const estado = { resumo: null, ultimoIdAtividade: null, sessao: null, visao: "digitados", visaoAt: "digitados", linhasAt: [] };
+const estado = { resumo: null, ultimoIdAtividade: null, sessao: null, visao: "digitados", visaoAt: "digitados", linhasAt: [],
+  novosEmCima: lerOrdem() };
+
+// Ordem das linhas no terminal: mais novos em cima (padrão) ou na ordem em que foram digitados.
+function lerOrdem() { try { return localStorage.getItem("auditoria.ordem") !== "terminal"; } catch (_) { return true; } }
+function ordenar(execs) { return estado.novosEmCima ? [...execs].reverse() : execs; }   // recebe do mais antigo ao mais novo
+function botaoOrdem() {
+  return `<button type="button" class="ordem-btn" title="Clique para inverter a ordem">${estado.novosEmCima ? "↑ mais novos em cima" : "↓ mais antigos em cima"}</button>`;
+}
 
 const ROTULOS = {
   exec: "comando", teclas: "digitou", sudo: "sudo", privilegio: "virou outro usuário",
@@ -166,9 +174,9 @@ function desenharDigitados(linhas) {
     return `<div class="terminal">
       <div class="term-cab">
         <span><b>${esc(login)}</b> em <b>${esc(p.host)}</b> · ${quando(p.ts)} até ${hora(u.ts)} · ${execs.length} comando(s)${nRoot ? ` · <span class="como root">${nRoot} como root</span>` : ""}${nPerigo ? ` · <span class="selo-perigo p-alto">⚠ ${nPerigo} perigoso(s)</span>` : ""}</span>
-        ${linkSessao(p) ? `<a href="#" class="link-sessao abrir" data-host="${esc(p.host)}" data-ses="${p.ses}" data-boot="${esc(p.boot_id || "")}">abrir sessão #${p.ses}</a>` : ""}
+        <span class="term-acoes">${botaoOrdem()}${linkSessao(p) ? `<a href="#" class="link-sessao abrir" data-host="${esc(p.host)}" data-ses="${p.ses}" data-boot="${esc(p.boot_id || "")}">abrir sessão #${p.ses}</a>` : ""}</span>
       </div>
-      <div class="t-corpo">${linhasTerminal(execs, p.host)}</div></div>`;
+      <div class="t-corpo">${linhasTerminal(ordenar(execs), p.host)}</div></div>`;
   }).join("");
   $("#r-digitados").innerHTML = html || `<p class="vazio cartao">Nenhum comando digitado com esses filtros.</p>`;
 }
@@ -263,8 +271,8 @@ function desenharSessao() {
   const corpo = $("#sessao-corpo");
   if (estado.visao === "digitados") {
     corpo.innerHTML = digitados.length
-      ? `<div class="terminal"><div class="term-cab"><span>${digitados.length} comando(s) digitado(s) por <b>${esc(usuario)}</b>. Linhas em vermelho rodaram como root.</span></div>
-         <div class="t-corpo">${linhasTerminal(digitados, s.host)}</div></div>`
+      ? `<div class="terminal"><div class="term-cab"><span>${digitados.length} comando(s) digitado(s) por <b>${esc(usuario)}</b>. Linhas em vermelho rodaram como root.</span>${botaoOrdem()}</div>
+         <div class="t-corpo">${linhasTerminal(ordenar(digitados), s.host)}</div></div>`
       : `<p class="vazio cartao">Nenhum comando digitado nesta sessão.</p>`;
   } else if (estado.visao === "sistema") {
     const as = evs.filter(ehAutomatico);
@@ -442,6 +450,13 @@ document.addEventListener("DOMContentLoaded", () => {
     desenharSessao();
   });
   document.body.addEventListener("click", async e => {
+    if (e.target.closest(".ordem-btn")) {
+      estado.novosEmCima = !estado.novosEmCima;
+      try { localStorage.setItem("auditoria.ordem", estado.novosEmCima ? "novos" : "terminal"); } catch (_) {}
+      if (estado.sessao && !$("#sessao-corpo").closest(".oculto")) desenharSessao();
+      if (estado.visaoAt === "digitados") desenharDigitados(estado.linhasAt);
+      return;
+    }
     const l = e.target.closest(".link-sessao");
     if (l) { e.preventDefault(); return abrirSessao(l.dataset.host, l.dataset.ses, l.dataset.boot); }
     const r = e.target.closest(".reconhecer");

@@ -428,6 +428,10 @@ RUIDO_LOGIN = [re.compile(x) for x in (r"update-motd", r"^run-parts", r"lesspipe
 # Ninguém digita um comando menos de meio segundo depois do shell abrir (o prompt nem apareceu).
 JANELA_LOGIN = 0.5
 JANELA_HERANCA = 1.0
+# Um processo que se troca por outro com exec faz isso logo; depois disso o número pode ser reaproveitado.
+JANELA_EXEC = 60.0
+# Entre o sudo e o comando dele pode haver a digitação da senha.
+JANELA_SENHA = 120.0
 
 
 def prog_de(argv, exe=None):
@@ -448,7 +452,26 @@ def shell_interativo(argv, tty):
     return True
 
 
-def classificar_exec(ev, pai, rajada_login=False, anterior=None):
+def repete_comando(filho, pai):
+    """O filho é o próprio comando que o sudo/su/env... recebeu: "sudo apt-get update" -> "apt-get update".
+
+    Aceita também a forma que o kernel registra para scripts com #!: "sudo deploy.sh" -> "/bin/bash ./deploy.sh".
+    """
+    if not filho or not pai:
+        return False
+    formas = [list(filho)]
+    if len(filho) >= 2 and "/" in filho[1]:
+        formas.append(list(filho[1:]))   # interpretador + caminho do script
+    for f in formas:
+        if len(f) >= len(pai):
+            continue
+        cauda = list(pai[-len(f):])
+        if prog_de(cauda) == prog_de(f) and cauda[1:] == f[1:]:
+            return True
+    return False
+
+
+def classificar_exec(ev, pai, rajada_login=False, anterior=None, mesmo_pid=None, chamador=None):
     """Devolve (origem, via) de um evento exec.
 
     `pai` é o exec do processo pai (ou None se não houver). `rajada_login` diz se o
@@ -456,11 +479,29 @@ def classificar_exec(ev, pai, rajada_login=False, anterior=None):
     há menos de JANELA_LOGIN segundos (ou seja, o .bashrc ainda está rodando).
     `anterior` é o exec imediatamente anterior no mesmo terminal, se veio há menos de
     JANELA_HERANCA segundos: serve quando o pai não fez exec (subshell, sudo com use_pty).
+    `mesmo_pid` é um exec anterior do mesmo processo: o programa se trocou por outro com exec
+    (um script que termina em "exec sudo ...", "env X=1 comando", "nohup comando").
+    `chamador` é um sudo/su/env... recente da mesma sessão cujo comando é exatamente este:
+    com use_pty o sudo abre outro terminal para o comando, e o pai dele não fez exec.
     """
     if ev.get("auid") in (None, AUID_VAZIO, -1):
         return "sistema", None
     cmd = ev.get("cmd") or ""
+    argv = ev.get("argv") or cmd.split()
+    if mesmo_pid and mesmo_pid.get("origem") in ("digitado", "automatico"):
+        mp_argv = (mesmo_pid.get("_dados") or {}).get("argv") or (mesmo_pid.get("cmd") or "").split()
+        if shell_interativo(mp_argv, mesmo_pid.get("tty")):   # "exec htop" digitado no shell
+            if rajada_login or any(r.search(cmd) for r in RUIDO_LOGIN):
+                return "automatico", "login"
+            return "digitado", None
+        if mesmo_pid["origem"] == "automatico":
+            return "automatico", mesmo_pid.get("via")
+        return "automatico", (mesmo_pid.get("cmd") or "")[:200]
     ruido = any(r.search(cmd) for r in RUIDO_LOGIN)
+    if pai is None and chamador:
+        if chamador.get("origem") == "automatico":
+            return "automatico", chamador.get("via")
+        return "automatico", (chamador.get("cmd") or "")[:200]   # já aparece no "sudo ..." digitado
     if pai is None:
         # Sem o exec do pai: o próprio shell da sessão (filho do sshd/login), filhos de um
         # sudo com use_pty (o pai é um sudo bifurcado, que não faz exec), subshells "( ... )"
@@ -474,6 +515,8 @@ def classificar_exec(ev, pai, rajada_login=False, anterior=None):
                 if anterior.get("origem") == "digitado":
                     ant_argv = (anterior.get("_dados") or {}).get("argv") or (anterior.get("cmd") or "").split()
                     if prog_de(ant_argv, anterior.get("exe")) in TRANSPARENTES:
+                        if repete_comando(argv, ant_argv):   # o "su -" de um "sudo su -": já aparece no sudo
+                            return "automatico", (anterior.get("cmd") or "")[:200]
                         return "digitado", None       # sudo comando (o sudo bifurca antes do exec)
                     return "automatico", (anterior.get("cmd") or "")[:200]
             return "digitado", None
@@ -487,8 +530,9 @@ def classificar_exec(ev, pai, rajada_login=False, anterior=None):
         return "digitado", None
     if pai.get("origem") == "digitado":
         if pai_prog in TRANSPARENTES:   # sudo comando, env X=1 comando...
-            if shell_interativo(ev.get("argv") or cmd.split(), ev.get("tty")):
-                return "automatico", (pai.get("cmd") or "")[:200]   # o shell aberto por "su - bob"
+            if shell_interativo(argv, ev.get("tty")) or repete_comando(argv, pai_argv):
+                # o shell aberto por "su - bob", ou o próprio comando do "sudo apt-get update"
+                return "automatico", (pai.get("cmd") or "")[:200]
             return "digitado", None
         return "automatico", (pai.get("cmd") or "")[:200]
     if pai.get("origem") == "automatico":
@@ -538,12 +582,41 @@ class Nucleo:
         r["_dados"] = {"argv": json.loads(r.pop("dados")).get("argv")}
         return r
 
+    def _mesmo_pid(self, host, ev):
+        """Exec anterior do mesmo processo (o programa se trocou por outro com exec)."""
+        if ev.get("pid") is None:
+            return None
+        r = self.db.um("SELECT ts, cmd, exe, tty, origem, via, dados FROM eventos WHERE host=? AND boot_id IS ? AND ses IS ? "
+                       "AND pid=? AND tipo='exec' AND ts <= ? AND ts > ? AND id < ? ORDER BY ts DESC, id DESC LIMIT 1",
+                       (host, ev.get("boot_id"), ev.get("ses"), ev["pid"], ev["ts"], ev["ts"] - JANELA_EXEC,
+                        ev.get("id") or 2 ** 62))
+        if r:
+            r["_dados"] = {"argv": json.loads(r.pop("dados")).get("argv")}
+        return r
+
+    def _chamador(self, host, ev):
+        """sudo/su/env... recente da mesma sessão (qualquer terminal) que pediu exatamente este comando."""
+        argv = ev.get("argv") or (ev.get("cmd") or "").split()
+        if not argv:
+            return None
+        for r in self.db.q("SELECT ts, cmd, exe, tty, origem, via, dados FROM eventos WHERE host=? AND boot_id IS ? AND ses IS ? "
+                           "AND tipo='exec' AND origem IN ('digitado', 'automatico') AND ts <= ? AND ts > ? AND id < ? "
+                           "ORDER BY ts DESC, id DESC LIMIT 20",
+                           (host, ev.get("boot_id"), ev.get("ses"), ev["ts"], ev["ts"] - JANELA_SENHA, ev.get("id") or 2 ** 62)):
+            r_argv = json.loads(r["dados"]).get("argv") or (r["cmd"] or "").split()
+            if prog_de(r_argv, r["exe"]) in TRANSPARENTES and repete_comando(argv, r_argv):
+                r.pop("dados")
+                return r
+        return None
+
     def classificar(self, host, ev):
         ant = self._anterior(host, ev)
         rajada = bool(ant) and ev["ts"] - ant["ts"] < JANELA_LOGIN and (
             (ant["origem"] == "automatico" and ant["via"] == "login")
             or shell_interativo(ant["_dados"]["argv"] or (ant["cmd"] or "").split(), ant["tty"]))
-        return classificar_exec(ev, self._pai(host, ev), rajada, ant)
+        pai = self._pai(host, ev)
+        return classificar_exec(ev, pai, rajada, ant, self._mesmo_pid(host, ev),
+                                self._chamador(host, ev) if pai is None else None)
 
     def reclassificar(self, host=None, tudo=False, lote=5000):
         """Calcula origem/via dos comandos guardados antes da v1.1.1 (ou de todos, com tudo=True)."""

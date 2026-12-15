@@ -22,7 +22,25 @@ No painel, a aba Atividade abre em **Comandos digitados**: cada sessão vira um 
 terminal com hora, `usuário@servidor:pasta$` e o comando, e as linhas que rodaram como
 root ficam em vermelho. O que é automático ou do sistema fica à parte, em
 **Sistema e automáticos** (com a origem de cada um), e logins, sudo, arquivos e teclas
-em **Outros eventos**. A tela de uma sessão segue a mesma divisão.
+em **Outros eventos**. A tela de uma sessão segue a mesma divisão. Dentro de cada
+sessão os comandos mais novos ficam em cima; o botão no cabeçalho do terminal inverte a
+ordem, e o painel lembra a escolha.
+
+A contagem de "comandos como root" usa só os digitados. Os alertas continuam valendo
+para todos os processos: um script que apaga log gera alerta do mesmo jeito.
+
+Um comando aparece uma vez só, do jeito que foi digitado. O que o `sudo`/`su`/`env`
+roda por ele fica como automático, ligado a ele: `sudo su -` não vira também `su -`,
+`sudo apt-get update` não vira também `apt-get update` (mesmo com `use_pty`, que abre
+outro terminal para o comando), e um script que termina em `exec sudo ...`, como o
+próprio `auditoria`, mostra só o que foi digitado.
+
+Conferido contra a amostra real dos testes: os comandos marcados como digitados são
+exatamente os que aparecem nas teclas gravadas pelo `pam_tty_audit`.
+
+Bancos antigos são migrados sozinhos (colunas novas) e os comandos já guardados são
+classificados em segundo plano quando a central sobe. Para refazer na mão:
+`sudo auditoria reclassificar` (ou `auditoria_central.py reclassificar`).
 
 ### Comandos perigosos
 
@@ -32,15 +50,6 @@ apagar log ou histórico aparecem com ⚠ e o motivo (nível alto ou atenção).
 opção "Só comandos perigosos" filtra a lista; pela linha de comando:
 `sudo auditoria buscar --perigosos`. É só destaque: os alertas continuam os mesmos.
 A lista fica em `PERIGOSOS`, no começo do `auditoria_central.py`.
-A contagem de "comandos como root" usa só os digitados. Os alertas continuam valendo
-para todos os processos: um script que apaga log gera alerta do mesmo jeito.
-
-Conferido contra a amostra real dos testes: os comandos marcados como digitados são
-exatamente os que aparecem nas teclas gravadas pelo `pam_tty_audit`.
-
-Bancos antigos são migrados sozinhos (colunas novas) e os comandos já guardados são
-classificados em segundo plano quando a central sobe. Para refazer na mão:
-`sudo auditoria reclassificar` (ou `auditoria_central.py reclassificar`).
 
 ### Falsos alertas corrigidos
 
@@ -80,8 +89,8 @@ compara as regras carregadas com o `/etc/audit/audit.rules`.
 
 ### Testes
 
-De 31 para 45 testes: classificação digitado/automático (amostra real, scripts,
-`sudo` com `use_pty`, subshells, cron, sistema), leitura x alteração de arquivos,
+De 31 para 46 testes: classificação digitado/automático (amostra real, scripts,
+`sudo` com `use_pty`, linhas repetidas de `sudo`/`su`/`exec`, subshells, cron, sistema), leitura x alteração de arquivos,
 serviços oneshot, consultas de conta, programa travado, regras esperadas com recarga,
 reconhecimento em lote pelo painel e migração de banco antigo.
 

@@ -154,10 +154,52 @@ class TestIngestao(unittest.TestCase):
         self.assertEqual(o["tr a b"], ("automatico", "bash deploy.sh"))
         self.assertEqual(o["make"], ("digitado", None))
         self.assertEqual(o["sudo systemctl status nginx"], ("digitado", None))
-        self.assertEqual(o["systemctl status nginx"], ("digitado", None))
+        self.assertEqual(o["systemctl status nginx"], ("automatico", "sudo systemctl status nginx"))  # já aparece no sudo
         self.assertEqual(o["/bin/sh -c backup.sh"], ("automatico", None))
         self.assertEqual(o["auditctl -s"], ("sistema", None))
         self.assertEqual(self.n.resumo()["comandos_root_24h"], 0)  # ts antigos
+
+    def test_sem_linhas_repetidas(self):
+        """sudo su - e o wrapper que faz exec sudo ... aparecem uma vez só, como foram digitados."""
+        base = {"tipo": "exec", "auid": 1000, "usuario": "vinicius", "ses": 7, "boot_id": "b", "tty": "pts1", "sucesso": True}
+        evs = [dict(base, ts=1.0, pid=200, ppid=1, argv=["-bash"], cmd="-bash"),
+               # sudo su - (sudo com use_pty: o pai do su é um sudo bifurcado, sem exec)
+               dict(base, ts=10.0, pid=210, ppid=200, argv=["sudo", "su", "-"], cmd="sudo su -"),
+               dict(base, ts=14.0, pid=212, ppid=211, tty="pts2", argv=["su", "-"], cmd="su -"),  # use_pty: outro terminal, depois da senha
+               dict(base, ts=14.1, pid=213, ppid=212, tty="pts2", argv=["-bash"], cmd="-bash"),
+               # dentro do root: auditoria sessoes (script que termina em exec sudo -u auditoria python3 ...)
+               dict(base, tty="pts2", ts=20.0, pid=220, ppid=213, argv=["/bin/bash", "/usr/local/sbin/auditoria", "sessoes"],
+                    cmd="/bin/bash /usr/local/sbin/auditoria sessoes"),
+               dict(base, tty="pts2", ts=20.05, pid=220, ppid=213, argv=["sudo", "-u", "auditoria", "python3", "/opt/c.py", "sessoes"],
+                    cmd="sudo -u auditoria python3 /opt/c.py sessoes"),
+               dict(base, tty="pts3", ts=20.2, pid=222, ppid=221, argv=["python3", "/opt/c.py", "sessoes"], cmd="python3 /opt/c.py sessoes"),
+               # comandos digitados no root (terminal do use_pty)
+               dict(base, tty="pts2", ts=30.0, pid=230, ppid=213, argv=["sudo", "./deploy.sh", "prod"], cmd="sudo ./deploy.sh prod"),
+               dict(base, tty="pts4", ts=30.1, pid=232, ppid=231, argv=["/bin/bash", "./deploy.sh", "prod"], cmd="/bin/bash ./deploy.sh prod"),
+               # env X=1 comando: o env se troca pelo comando no mesmo processo
+               dict(base, tty="pts2", ts=40.0, pid=240, ppid=213, argv=["env", "LANG=C", "ls"], cmd="env LANG=C ls"),
+               dict(base, tty="pts2", ts=40.01, pid=240, ppid=213, argv=["ls"], cmd="ls"),
+               # sudo bash -c: o bash é o próprio comando do sudo e o id nasce dele
+               dict(base, tty="pts2", ts=50.0, pid=250, ppid=213, argv=["sudo", "bash", "-c", "id; whoami"], cmd="sudo bash -c id; whoami"),
+               dict(base, tty="pts5", ts=50.1, pid=252, ppid=251, argv=["bash", "-c", "id; whoami"], cmd="bash -c id; whoami"),
+               dict(base, tty="pts5", ts=50.2, pid=253, ppid=252, argv=["id"], cmd="id"),
+               # exec htop digitado no shell: o shell vira o htop, que continua digitado
+               dict(base, tty="pts2", ts=60.0, pid=213, ppid=212, argv=["htop"], cmd="htop")]
+        self.enviar(lote(self.sp, evs))
+        dig = [e["cmd"] for e in reversed(self.n.buscar({"tipo": "exec", "origem": "digitado"}))]
+        self.assertEqual(dig, ["sudo su -", "/bin/bash /usr/local/sbin/auditoria sessoes", "sudo ./deploy.sh prod",
+                               "env LANG=C ls", "sudo bash -c id; whoami", "htop"])
+        o = {e["cmd"]: (e["origem"], e["via"]) for e in self.n.buscar({"tipo": "exec"})}
+        self.assertEqual(o["su -"], ("automatico", "sudo su -"))
+        self.assertEqual(o["sudo -u auditoria python3 /opt/c.py sessoes"], ("automatico", "/bin/bash /usr/local/sbin/auditoria sessoes"))
+        self.assertEqual(o["python3 /opt/c.py sessoes"], ("automatico", "/bin/bash /usr/local/sbin/auditoria sessoes"))
+        self.assertEqual(o["id"], ("automatico", "sudo bash -c id; whoami"))
+        self.assertEqual(o["/bin/bash ./deploy.sh prod"], ("automatico", "sudo ./deploy.sh prod"))
+        self.assertEqual(o["ls"], ("automatico", "env LANG=C ls"))
+        # o reclassificar chega ao mesmo resultado
+        self.n.db.con().execute("UPDATE eventos SET origem=NULL, via=NULL")
+        self.n.reclassificar()
+        self.assertEqual([e["cmd"] for e in reversed(self.n.buscar({"tipo": "exec", "origem": "digitado"}))], dig)
 
     def test_regras_esperadas_por_servidor(self):
         h = lambda: self.n.db.um("SELECT * FROM hosts WHERE nome='srv1'")
