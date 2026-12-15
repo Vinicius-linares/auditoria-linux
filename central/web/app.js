@@ -11,9 +11,16 @@ const ROTULOS = {
   sessao_fim: "sessão fechada", arquivo: "arquivo", syscall: "syscall", config_auditoria: "config. auditoria",
   daemon_auditoria: "auditd", anomalia: "anomalia", conta: "conta", servico: "serviço", agente: "agente", sistema: "sistema",
 };
-// Processos que rodam sozinhos no login (motd, .bashrc). Só são escondidos na visão da sessão.
-const RUIDO = [/update-motd/, /^run-parts/, /lesspipe/, /^dircolors/, /locale-check/, /^groups$/, /debuginfod/,
-  /^tr '\\n' ' '$/, /^mesg n$/, /clear_console/, /^uname -[orm]$/, /env -i PATH=/, /^cat$/];
+// A central marca cada comando como "digitado" (o usuário teclou), "automatico" (.bashrc, motd,
+// filho de um script ou programa) ou "sistema" (sem login: serviços, timers, o próprio agente).
+function origemCmd(e) { return ("origem_cmd" in e) ? e.origem_cmd : e.origem; }
+function ehAutomatico(e) { const o = origemCmd(e); return e.tipo === "exec" && !!o && o !== "digitado"; }
+function viaDe(e) {
+  const o = origemCmd(e);
+  if (o === "sistema") return "sistema";
+  if (!e.via) return "automático";
+  return e.via === "login" ? "no login (.bashrc/motd)" : `via ${e.via}`;
+}
 
 function esc(t) {
   return String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -92,6 +99,10 @@ async function carregarResumo() {
     s.innerHTML = `<option value="">Todos</option>` + r.usuarios.map(u => `<option>${esc(u)}</option>`).join("");
     s.value = v;
   }
+  const sr = $("#sel-regra"), vr = sr.value;
+  sr.innerHTML = `<option value="">Todos</option>` + (r.regras_alerta || []).map(x =>
+    `<option value="${esc(x)}">${esc(NOMES_REGRA[x] || x.replaceAll("_", " "))}</option>`).join("");
+  sr.value = vr;
 }
 
 function filtros(form) {
@@ -102,16 +113,20 @@ function filtros(form) {
   }
   return q;
 }
+function marcaAuto(e) {
+  return ehAutomatico(e) ? `<span class="via" title="Não foi digitado">${esc(viaDe(e))}</span>` : "";
+}
 
 // ---------------- atividade ----------------
 async function buscarAtividade(mais = false) {
   const q = filtros($("#f-atividade"));
+  if (q.get("mostrar_auto")) q.delete("mostrar_auto"); else q.set("so_digitados", "1");
   q.set("limite", "200");
   if (mais && estado.ultimoIdAtividade) q.set("antes_id", estado.ultimoIdAtividade);
   const linhas = await api("/api/v1/eventos?" + q);
-  const html = linhas.map(e => `<tr>
-      <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td>${esc(e.usuario)}</td><td>${como(e)}</td>
-      <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td><td>${linkSessao(e)}</td></tr>`).join("");
+  const html = linhas.map(e => `<tr class="${ehAutomatico(e) ? "auto" : ""}">
+      <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td>${esc(e.usuario === "unset" ? "(sistema)" : e.usuario)}</td><td>${como(e)}</td>
+      <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${marcaAuto(e)}</td><td>${linkSessao(e)}</td></tr>`).join("");
   $("#t-atividade").innerHTML = (mais ? $("#t-atividade").innerHTML : "") + (html || (mais ? "" : `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`));
   estado.ultimoIdAtividade = linhas.length ? Math.min(...linhas.map(l => l.id)) : null;
   $("#mais-atividade").classList.toggle("oculto", linhas.length < 200);
@@ -124,7 +139,7 @@ async function buscarSessoes() {
   $("#t-sessoes").innerHTML = linhas.map(s => `<tr class="clicavel link-sessao" data-host="${esc(s.host)}" data-ses="${s.ses}" data-boot="${esc(s.boot_id || "")}">
       <td class="nowrap">${quando(s.inicio)}</td><td class="nowrap">${s.encerrada ? quando(s.fim) : "<i>aberta?</i>"}</td>
       <td>${esc(s.host)}</td><td>#${s.ses}</td><td>${esc(s.usuario)}</td><td>${esc(s.origem || "local")}</td>
-      <td>${s.processos}</td><td>${s.como_root ? `<span class="como root">${s.como_root}</span>` : "0"}</td>
+      <td>${s.digitados ?? s.processos} <span class="sutil">/ ${s.processos}</span></td><td>${s.como_root ? `<span class="como root">${s.como_root}</span>` : "0"}</td>
       <td>${s.elevacoes}</td><td>${s.alertas ? `<span class="sev sev-alta">${s.alertas}</span>` : ""}</td></tr>`).join("")
     || `<tr><td colspan="10" class="vazio">Nenhuma sessão.</td></tr>`;
 }
@@ -137,33 +152,30 @@ async function abrirSessao(host, ses, boot) {
   desenharSessao();
 }
 
-function ehRuido(e, ruidoPids) {
-  if (e.tipo !== "exec") return false;
-  if (ruidoPids.has(e.ppid)) { ruidoPids.add(e.pid); return true; }
-  if (RUIDO.some(r => r.test(e.cmd || ""))) { ruidoPids.add(e.pid); return true; }
-  return false;
-}
 
 function desenharSessao() {
   const s = estado.sessao, evs = s.eventos;
   const usuario = (evs.find(e => e.usuario && e.usuario !== "unset") || {}).usuario || "?";
   const origem = (evs.find(e => e.origem) || {}).origem || "local";
   const contas = [...new Set(evs.filter(e => e.tipo === "privilegio").map(e => `${e.programa} → ${e.conta_destino}`))];
-  const root = evs.filter(e => e.tipo === "exec" && e.usuario_efetivo === "root" && usuario !== "root").length;
+  const digitados = evs.filter(e => e.tipo === "exec" && !ehAutomatico(e));
+  const root = digitados.filter(e => e.usuario_efetivo === "root" && usuario !== "root").length;
+  const autos = evs.filter(ehAutomatico).length;
   $("#sessao-cab").innerHTML = `
     <h2>Sessão #${s.ses} de <b>${esc(usuario)}</b> em <b>${esc(s.host)}</b></h2>
     <div class="fatos">
       <div><span>Início</span>${quando(evs[0]?.ts)}</div>
       <div><span>Última atividade</span>${quando(evs[evs.length - 1]?.ts)}</div>
       <div><span>Origem</span>${esc(origem)}</div>
-      <div><span>Comandos como root</span>${root}</div>
+      <div><span>Comandos digitados</span>${digitados.length} <span class="sutil">(+${autos} automáticos)</span></div>
+      <div><span>Digitados como root</span>${root}</div>
       <div><span>Trocas de usuário</span>${esc(contas.join(", ") || "nenhuma")}</div>
       <div><span>Boot</span>${esc((s.boot_id || "").slice(0, 8))}</div>
     </div>`;
   $("#sessao-alertas").innerHTML = s.alertas.filter(a => a.severidade !== "info").map(a =>
     `<div class="faixa sev-${esc(a.severidade)}">${quando(a.ts)} · ${esc(a.titulo)}</div>`).join("");
-  const semRuido = $("#sem-ruido").checked, ruidoPids = new Set();
-  const visiveis = evs.filter(e => !(semRuido && ehRuido(e, ruidoPids)));
+  const mostrarAuto = $("#mostrar-auto").checked;
+  const visiveis = evs.filter(e => mostrarAuto || !ehAutomatico(e));
   const corpo = $("#sessao-corpo");
   if (estado.visao === "teclas") {
     const blocos = evs.filter(e => e.tipo === "teclas");
@@ -179,8 +191,8 @@ function desenharSessao() {
         return `<tr class="l-teclas"><td class="nowrap">${quando(e.ts)}</td><td>${rotuloTipo(e)}</td><td>${como(e)}</td>
           <td><pre>${esc(e.teclas)}</pre></td></tr>`;
       }
-      return `<tr class="l-${esc(e.tipo)}"><td class="nowrap">${quando(e.ts)}</td><td>${rotuloTipo(e)}</td><td>${como(e)}</td>
-        <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${e.cwd && e.tipo === "exec" ? `<span class="cwd">${esc(e.cwd)}</span>` : ""}</td></tr>`;
+      return `<tr class="l-${esc(e.tipo)} ${ehAutomatico(e) ? "auto" : ""}"><td class="nowrap">${quando(e.ts)}</td><td>${rotuloTipo(e)}</td><td>${como(e)}</td>
+        <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${marcaAuto(e)}${e.cwd && e.tipo === "exec" && !ehAutomatico(e) ? `<span class="cwd">${esc(e.cwd)}</span>` : ""}</td></tr>`;
     }).join("") + `</tbody></table>`;
   }
 }
@@ -199,7 +211,7 @@ function arvore(execs) {
     if (vistos.has(e)) return "";
     vistos.add(e);
     const fs = filhos.get(e.pid) || [];
-    return `<li><span class="nowrap sutil">${quando(e.ts)}</span> ${como(e)} <code>${esc(e.cmd)}</code>
+    return `<li class="${ehAutomatico(e) ? "auto" : ""}"><span class="nowrap sutil">${quando(e.ts)}</span> ${como(e)} <code>${esc(e.cmd)}</code>
       <span class="sutil">pid ${e.pid}</span>${fs.length ? `<ul>${fs.map(f => no(f, vistos)).join("")}</ul>` : ""}</li>`;
   };
   const vistos = new Set();
@@ -207,15 +219,56 @@ function arvore(execs) {
 }
 
 // ---------------- alertas ----------------
-async function buscarAlertas() {
+const NOMES_REGRA = {
+  auditctl: "Mexeu nas regras (auditctl)", servico_auditoria: "Parou/reiniciou serviço da auditoria",
+  matar_auditoria: "Tentou matar a auditoria", logs_auditoria: "Alterou logs da auditoria (comando)",
+  arquivos_auditoria: "Alterou arquivos da auditoria", modulo_kernel: "Módulo do kernel", contas: "Contas e senhas",
+  fora_da_sessao: "Processo fora da sessão", historico: "Apagou histórico", config_auditoria: "Configuração do auditd",
+  auditd_parou: "auditd parou", anomalia: "Anomalia", virou_root: "Virou root", sudo: "Usou sudo",
+  sem_contato: "Servidor sem contato", lacuna: "Eventos faltando", cadeia_quebrada: "Cadeia de hash quebrada",
+  regras_abaixo_do_esperado: "Regras abaixo do esperado", sem_regras: "Sem regras", reboot: "Reinício",
+};
+function filtrosAlertas() {
   const q = filtros($("#f-alertas"));
+  const per = q.get("periodo");
+  q.delete("periodo");
+  if (per !== "custom") { q.delete("desde"); q.delete("ate"); }
+  if (per && per !== "custom") q.set("desde", String(Date.now() / 1000 - Number(per)));
+  const sit = q.get("situacao");
+  q.delete("situacao");
+  if (sit) q.set(sit, "1");
+  return q;
+}
+async function buscarAlertas() {
+  const q = filtrosAlertas();
   const linhas = await api("/api/v1/alertas?" + q);
+  estado.alertas = linhas;
+  const pend = linhas.filter(a => !a.reconhecido);
+  $("#al-total").textContent = `${linhas.length} alerta(s)${linhas.length >= 300 ? " (mostrando os 300 mais recentes)" : ""}`;
+  const bl = $("#reconhecer-lista");
+  bl.classList.toggle("oculto", !pend.length);
+  bl.textContent = `Reconhecer os ${pend.length} desta lista`;
   $("#t-alertas").innerHTML = linhas.map(a => `<tr class="${a.reconhecido ? "reconhecido" : ""}">
       <td class="nowrap">${quando(a.ts)}</td><td><span class="sev sev-${esc(a.severidade)}">${esc(a.severidade)}</span></td>
       <td class="nowrap">${esc(a.host || "")}</td><td>${esc(a.usuario === "unset" ? "(sistema)" : (a.usuario || ""))}</td>
-      <td>${esc(a.titulo)} ${a.ses != null && a.ses !== 4294967295 ? `<a href="#" class="link-sessao" data-host="${esc(a.host)}" data-ses="${a.ses}" data-boot="${esc(a.boot_id || "")}">ver sessão</a>` : ""}</td>
-      <td>${a.reconhecido ? "" : `<button class="discreto reconhecer" data-id="${a.id}">Reconhecer</button>`}</td></tr>`).join("")
+      <td>${esc(a.titulo)} ${a.ses != null && a.ses !== 4294967295 ? `<a href="#" class="link-sessao" data-host="${esc(a.host)}" data-ses="${a.ses}" data-boot="${esc(a.boot_id || "")}">ver sessão</a>` : ""}
+        ${a.reconhecido ? `<span class="visto">visto${a.reconhecido_por ? " por " + esc(a.reconhecido_por) : ""}${a.reconhecido_em ? " em " + quando(a.reconhecido_em) : ""}${a.nota ? " · " + esc(a.nota) : ""}</span>` : ""}</td>
+      <td class="nowrap">${a.reconhecido
+        ? `<button class="discreto reabrir" data-id="${a.id}">Reabrir</button>`
+        : `<button class="discreto reconhecer" data-id="${a.id}">Reconhecer</button>
+           <button class="discreto parecidos" data-regra="${esc(a.regra)}" data-host="${esc(a.host || "")}" title="Todos os pendentes deste tipo neste servidor">Parecidos</button>`}</td></tr>`).join("")
     || `<tr><td colspan="6" class="vazio">Nenhum alerta.</td></tr>`;
+}
+async function reconhecer(corpo, pergunta) {
+  if (pergunta) {
+    const nota = prompt(pergunta + "\n\nObservação (opcional):", "");
+    if (nota === null) return;
+    corpo.nota = nota || null;
+  }
+  const r = await api("/api/v1/alertas/reconhecer", { method: "POST", body: JSON.stringify(corpo) });
+  $("#al-total").textContent = `${r.alterados} alerta(s) marcados como vistos.`;
+  await buscarAlertas();
+  carregarResumo();
 }
 
 // ---------------- servidores ----------------
@@ -229,13 +282,14 @@ async function carregarServidores() {
       <div class="fatos">
         <div><span>Último contato</span>${haQuanto(h.sem_contato_s)}</div>
         <div><span>auditd</span>${a.ativo ? "rodando" : "<b class='ruim'>parado</b>"}</div>
-        <div><span>Regras</span>${a.regras ?? "?"}${a.imutavel ? " (travadas)" : ""}</div>
+        <div><span>Regras</span>${a.regras ?? "?"}${h.regras_referencia ? ` de ${h.regras_referencia} ${h.regras_esperadas ? "esperadas" : "(referência automática)"}` : ""}${a.imutavel ? " (travadas)" : ""}</div>
         <div><span>Eventos perdidos</span>${a.perdidos ?? "?"}</div>
         <div><span>Eventos guardados</span>${h.eventos}</div>
         <div><span>Último seq</span>${h.ultimo_seq}</div>
       </div>
       ${h.condicoes.map(c => `<span class="sev sev-alta">${esc(c.replaceAll("_", " "))}</span>`).join(" ")}
       <button class="discreto verificar" data-host="${esc(h.nome)}">Verificar integridade</button>
+      ${a.regras != null && a.regras !== h.regras_esperadas ? `<button class="discreto fixar-regras" data-host="${esc(h.nome)}" data-n="${a.regras}" title="Alerta quando o servidor ficar com menos regras que isso">Usar ${a.regras} regras como esperado</button>` : ""}
     </div>`;
   }).join("") || `<p class="vazio">Nenhum servidor cadastrado. Use <code>auditoria_central.py host-adicionar NOME</code>.</p>`;
 }
@@ -279,7 +333,14 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#f-sessoes").addEventListener("submit", e => { e.preventDefault(); buscarSessoes(); });
   $("#f-alertas").addEventListener("submit", e => { e.preventDefault(); buscarAlertas(); });
   $("#voltar").addEventListener("click", () => { trocarAba("sessoes"); buscarSessoes(); });
-  $("#sem-ruido").addEventListener("change", desenharSessao);
+  $("#mostrar-auto").addEventListener("change", desenharSessao);
+  $("#al-periodo").addEventListener("change", e => {
+    for (const l of $$(".al-datas")) l.classList.toggle("oculto", e.target.value !== "custom");
+  });
+  $("#reconhecer-lista").addEventListener("click", () => {
+    const ids = (estado.alertas || []).filter(a => !a.reconhecido).map(a => a.id);
+    if (ids.length) reconhecer({ ids }, `Marcar ${ids.length} alerta(s) como vistos?`);
+  });
   for (const b of $$(".sub-abas button")) b.addEventListener("click", () => {
     estado.visao = b.dataset.visao;
     for (const x of $$(".sub-abas button")) x.classList.toggle("ativa", x === b);
@@ -289,7 +350,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const l = e.target.closest(".link-sessao");
     if (l) { e.preventDefault(); return abrirSessao(l.dataset.host, l.dataset.ses, l.dataset.boot); }
     const r = e.target.closest(".reconhecer");
-    if (r) { await api(`/api/v1/alertas/${r.dataset.id}/reconhecer`, { method: "POST" }); buscarAlertas(); carregarResumo(); }
+    if (r) { await api(`/api/v1/alertas/${r.dataset.id}/reconhecer`, { method: "POST", body: "{}" }); buscarAlertas(); carregarResumo(); }
+    const ra = e.target.closest(".reabrir");
+    if (ra) { await api(`/api/v1/alertas/${ra.dataset.id}/reabrir`, { method: "POST", body: "{}" }); buscarAlertas(); carregarResumo(); }
+    const pa = e.target.closest(".parecidos");
+    if (pa) {
+      const filtro = { regra: pa.dataset.regra };
+      if (pa.dataset.host) filtro.host = pa.dataset.host;
+      reconhecer({ filtro }, `Marcar como vistos todos os alertas pendentes "${NOMES_REGRA[pa.dataset.regra] || pa.dataset.regra}"${pa.dataset.host ? " de " + pa.dataset.host : ""}?`);
+    }
+    const fr = e.target.closest(".fixar-regras");
+    if (fr && confirm(`Daqui em diante, alertar quando ${fr.dataset.host} ficar com menos de ${fr.dataset.n} regras?`)) {
+      await api(`/api/v1/hosts/${encodeURIComponent(fr.dataset.host)}/regras-esperadas`, { method: "POST", body: JSON.stringify({ valor: Number(fr.dataset.n) }) });
+      carregarServidores();
+    }
     const v = e.target.closest(".verificar");
     if (v) verificar(v.dataset.host);
   });

@@ -187,6 +187,8 @@ O painel fica em `https://SUA-CENTRAL:8443` e mostra a mesma coisa que a linha d
 
 Cada linha é atribuída a quem fez o login (`vinicius`). A coluna do meio e o `#` mostram com qual usuário o comando rodou de fato.
 
+Cada comando também é marcado como **digitado** (o usuário teclou), **automático** (rodou sozinho: `.bashrc`, motd, filhos de um script ou programa, com o comando que o originou) ou **sistema** (sem login: serviços, timers, o próprio agente). O painel e a contagem de comandos como root mostram só os digitados por padrão; os alertas valem para todos.
+
 ## Alertas
 
 | Severidade | Quando |
@@ -195,7 +197,11 @@ Cada linha é atribuída a quem fez o login (`vinicius`). A coluna do meio e o `
 | média | apagar histórico (`history -c`, `unset HISTFILE`); mexer em contas e grupos; alterar sudoers, PAM, sshd, cron, systemd ou `/root/.ssh`; falhas de login, sudo ou su; reinício do servidor; eventos perdidos pelo kernel |
 | info | virou root, usou sudo |
 
-Alertas de "servidor" (sem contato, auditd parado, regras removidas) fecham sozinhos com um alerta `..._ok` quando a situação volta ao normal. No painel cada alerta pode ser marcado como visto.
+Ler arquivos da auditoria (`cat`, `less`, `grep`, copiar o log para outro lugar) não gera alerta; só alterar. Consultas como `chage -l` e `passwd -S` também não. O fim dos serviços `oneshot` de backup e healthcheck não conta como "auditd parou".
+
+Alertas de "servidor" (sem contato, auditd parado, regras abaixo do esperado) fecham sozinhos com um alerta `..._ok` quando a situação volta ao normal. Falta de regras só alerta se aparecer em dois pulsos seguidos, para não disparar durante um `augenrules --load`. A quantidade esperada pode ser fixada por servidor com `auditoria_central.py regras-esperadas SERVIDOR N` (ou pelo painel).
+
+No painel os alertas podem ser filtrados por período, tipo, usuário e texto, e reconhecidos um a um, por tipo e servidor ("Parecidos") ou a lista inteira, com observação. Fica registrado quem reconheceu e quando, e dá para reabrir. Pela linha de comando: `auditoria_central.py reconhecer --regra contas --host srv-web --nota "manutenção"`.
 
 Para receber alertas por e-mail, Telegram ou Slack, o caminho mais simples hoje é um script que consulta `GET /api/v1/alertas` periodicamente; isso ainda não vem pronto.
 
@@ -243,7 +249,7 @@ Testado e funcionando:
 - Instalador do agente (`instalar-agente.sh`) e da central (`instalar-central.sh`) rodados nesta VM; central rodando com o usuário sem privilégio `auditoria`.
 - Painel web testado contra a central real, primeiro com jsdom e depois num navegador com motor Chromium (as telas em [`exemplos/painel.md`](exemplos/painel.md)): login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
 - Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos, e alerta de volta quando o auditd foi religado.
-- 31 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel.
+- 43 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel, separação entre comandos digitados e automáticos, leitura x alteração, serviços oneshot, regras esperadas e reconhecimento de alertas.
 
 Não testado:
 
@@ -285,9 +291,12 @@ Todas as rotas de leitura exigem login no painel (cookie de sessão).
 |---|---|
 | `POST /api/v1/eventos` | agente envia eventos (assinado com HMAC) |
 | `POST /api/v1/pulso` | agente envia o estado do servidor (assinado) |
-| `GET /api/v1/eventos?usuario=&host=&tipo=&desde=&ate=&texto=&ses=&como_root=1` | busca |
+| `GET /api/v1/eventos?usuario=&host=&tipo=&desde=&ate=&texto=&ses=&como_root=1&so_digitados=1&origem=` | busca |
 | `GET /api/v1/sessoes`, `/api/v1/sessao?host=&ses=&boot=` | sessões |
-| `GET /api/v1/alertas`, `POST /api/v1/alertas/ID/reconhecer` | alertas |
+| `GET /api/v1/alertas?severidade=&host=&regra=&usuario=&texto=&desde=&ate=&pendentes=1&reconhecidos=1` | alertas |
+| `POST /api/v1/alertas/ID/reconhecer`, `POST /api/v1/alertas/ID/reabrir` | um alerta (corpo opcional `{"nota": "..."}`) |
+| `POST /api/v1/alertas/reconhecer` | vários: `{"ids": [...]}` ou `{"filtro": {"regra": "...", "host": "..."}}` |
+| `POST /api/v1/hosts/NOME/regras-esperadas` | `{"valor": 27}`, `"auto"` ou `null` |
 | `GET /api/v1/hosts`, `/api/v1/verificar`, `/api/v1/resumo` | servidores, integridade, números do painel |
 | `GET /saude` | verificação simples (sem login) |
 

@@ -18,6 +18,9 @@ Comandos:
   sessao           mostra a linha do tempo de uma sessão
   alertas          lista alertas
   verificar        recalcula a cadeia de hash guardada e aponta adulterações
+  reconhecer       marca alertas como vistos (um a um ou por regra/servidor)
+  regras-esperadas define quantas regras de auditoria cada servidor deve ter
+  reclassificar    refaz a separação entre comandos digitados e automáticos
 """
 import argparse
 import base64
@@ -40,7 +43,7 @@ import threading
 import time
 import urllib.parse
 
-VERSAO = "1.0.0"
+VERSAO = "1.1.1"
 GENESIS = "0" * 64
 CONF_PADRAO = "/etc/auditoria-central/central.conf"
 AUID_VAZIO = 4294967295
@@ -131,6 +134,18 @@ CREATE TABLE IF NOT EXISTS alertas (
 CREATE INDEX IF NOT EXISTS ix_al_ts ON alertas(ts);
 """
 
+# Colunas novas (v1.1.1). Bancos antigos ganham as colunas na primeira abertura.
+MIGRACOES = {
+    "eventos": [("origem", "TEXT"), ("via", "TEXT")],
+    "hosts": [("regras_esperadas", "INTEGER")],
+    "alertas": [("reconhecido_por", "TEXT"), ("reconhecido_em", "REAL"), ("nota", "TEXT")],
+}
+INDICES_NOVOS = """
+CREATE INDEX IF NOT EXISTS ix_ev_pid ON eventos(host, boot_id, pid, ts);
+CREATE INDEX IF NOT EXISTS ix_ev_origem ON eventos(origem, ts);
+CREATE INDEX IF NOT EXISTS ix_al_regra ON alertas(regra, host);
+"""
+
 
 class Banco:
     def __init__(self, caminho):
@@ -140,7 +155,14 @@ class Banco:
         self.caminho = caminho
         self.local = threading.local()
         self.escrita = threading.Lock()
-        self.con().executescript(ESQUEMA)
+        c = self.con()
+        c.executescript(ESQUEMA)
+        for tabela_, colunas in MIGRACOES.items():
+            existentes = {r[1] for r in c.execute("PRAGMA table_info(%s)" % tabela_)}
+            for nome, tipo in colunas:
+                if nome not in existentes:
+                    c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tabela_, nome, tipo))
+        c.executescript(INDICES_NOVOS)
 
     def con(self):
         c = getattr(self.local, "c", None)
@@ -166,6 +188,90 @@ class Banco:
 RE_AUD_LOG = re.compile(r"/var/log/audit|/etc/audit|/var/lib/auditoria-agente|/etc/auditoria-agente|/opt/auditoria-agente")
 RE_HIST = re.compile(r"history\s+-c|unset\s+HISTFILE|HISTFILE=/dev/null|HISTSIZE=0|set\s+\+o\s+history|rm\s+[^\n]*\.bash_history|>\s*~?/?[^\n]*\.bash_history")
 
+# Serviços cujo fim é grave. Os timers de backup e healthcheck são "oneshot": rodam,
+# terminam e o systemd registra SERVICE_STOP toda vez. Isso não é a auditoria parando.
+SERVICOS_CRITICOS = {"auditd", "auditoria-agente-enviador", "auditoria-central"}
+RE_UNIDADE_CRITICA = re.compile(r"(^|[\s/])(auditd|auditoria-agente[\w.-]*|auditoria-central)(\.service)?($|\s)")
+
+# Mexer nos arquivos da auditoria: programas que sempre alteram e programas que só
+# alteram em certas formas. Ler (cat, less, grep, cp do log para outro lugar,
+# find sem -delete, sed sem -i, vim só olhando) não gera alerta.
+SEMPRE_ALTERAM = {"rm", "shred", "truncate", "unlink", "chattr", "chmod", "chown", "mv", "ln"}
+
+
+def _altera_arquivos_auditoria(prog, argv):
+    args = argv[1:]
+    alvos = [a for a in args if RE_AUD_LOG.search(a)]
+    if not alvos:
+        return False
+    if prog in SEMPRE_ALTERAM:
+        return True
+    if prog in ("cp", "install", "rsync", "scp"):
+        nao_opcoes = [a for a in args if not a.startswith("-")]
+        t = [a for a in args if a.startswith("--target-directory=")]
+        destino = t[0].split("=", 1)[1] if t else (nao_opcoes[-1] if nao_opcoes else "")
+        if "-t" in args and args.index("-t") + 1 < len(args):
+            destino = args[args.index("-t") + 1]
+        return bool(RE_AUD_LOG.search(destino))
+    if prog == "dd":
+        return any(a.startswith("of=") and RE_AUD_LOG.search(a) for a in args)
+    if prog == "tee":
+        return True  # tudo que não é opção é destino
+    if prog in ("sed", "perl"):
+        return any(a == "-i" or a.startswith("-i") or a.startswith("--in-place") for a in args)
+    if prog == "find":
+        return any(a in ("-delete", "-exec", "-execdir", "-ok") for a in args) and \
+            any(re.search(r"^(rm|shred|truncate|mv|unlink)$|/(rm|shred|truncate|mv|unlink)$", a) or a == "-delete" for a in args)
+    return False
+
+
+# Contas: formas que só consultam
+def _so_consulta_conta(prog, argv):
+    args = argv[1:]
+    if prog == "chage":
+        return "-l" in args or "--list" in args
+    if prog == "passwd":
+        return any(a in ("-S", "--status", "-a", "--all") for a in args)
+    return False
+
+
+# O que um evento de arquivo fez (mesma lógica do agente, para eventos de agentes antigos)
+O_CREAT, O_TRUNC, O_APPEND = 0o100, 0o1000, 0o2000
+ACOES_ALTERAM = {"criou", "apagou", "renomeou", "sobrescreveu", "acrescentou", "abriu para escrita",
+                 "mudou permissões", "mudou dono", "mudou atributos", "alterou"}
+
+
+def acao_do_evento(ev):
+    if ev.get("acao"):
+        return ev["acao"]
+    sc = (ev.get("syscall") or "").lower()
+    tipos = {(c.get("tipo") or "").upper() for c in ev.get("caminhos") or []}
+    if sc.startswith("rename"):
+        return "renomeou"
+    if sc in ("unlink", "unlinkat", "rmdir") or "DELETE" in tipos:
+        return "apagou"
+    if sc in ("execve", "execveat"):
+        return "executou"
+    if "chmod" in sc:
+        return "mudou permissões"
+    if "chown" in sc:
+        return "mudou dono"
+    if "xattr" in sc:
+        return "mudou atributos"
+    if sc.startswith("utime"):
+        return "mudou data"
+    if "CREATE" in tipos:
+        return "criou"
+    if sc in ("open", "openat", "openat2"):
+        return "abriu para escrita"
+    return "alterou"
+
+
+def _alvo(ev):
+    cs = ev.get("caminhos") or []
+    nomes = [c["nome"] for c in cs if (c.get("tipo") or "").upper() != "PARENT"] or [c["nome"] for c in cs]
+    return " ".join(nomes) or ev.get("cmd") or ""
+
 
 def regras_evento(ev):
     """Devolve lista de (severidade, regra, título) para um evento recebido."""
@@ -181,17 +287,19 @@ def regras_evento(ev):
         args = " ".join(argv[1:])
         if prog == "auditctl" and re.search(r"(^|\s)(-D|-d|-W|-e\s*0|--reset-lost|-a\s+never|-A\s+never)", args):
             a.append(("alta", "auditctl", "%s tentou alterar ou desligar regras da auditoria: %s" % (quem, cmd)))
-        if prog in ("systemctl", "service", "chkconfig", "update-rc.d") and re.search(r"audit|auditoria", args) \
-                and re.search(r"stop|disable|mask|kill|restart|off|remove", args):
-            a.append(("alta", "servico_auditoria", "%s mexeu no serviço de auditoria: %s" % (quem, cmd)))
+        if prog in ("systemctl", "service", "chkconfig", "update-rc.d") and RE_UNIDADE_CRITICA.search(args):
+            if re.search(r"(^|\s)(stop|disable|mask|kill|off|remove)(\s|$)", args):
+                a.append(("alta", "servico_auditoria", "%s parou ou desativou um serviço da auditoria: %s" % (quem, cmd)))
+            elif re.search(r"(^|\s)(restart|reload|try-restart|reload-or-restart)(\s|$)", args):
+                a.append(("media", "servico_auditoria", "%s reiniciou um serviço da auditoria: %s" % (quem, cmd)))
         if prog in ("kill", "pkill", "killall") and re.search(r"audit|auditoria", args):
             a.append(("alta", "matar_auditoria", "%s tentou matar o processo de auditoria: %s" % (quem, cmd)))
-        if prog in ("rm", "shred", "truncate", "mv", "dd", "tee", "cp", "sed", "chattr", "unlink", "find", "vi", "vim", "nano") \
-                and RE_AUD_LOG.search(args):
+        if _altera_arquivos_auditoria(prog, argv):
             a.append(("alta", "logs_auditoria", "%s mexeu em arquivos da auditoria: %s" % (quem, cmd)))
-        if prog in ("insmod", "rmmod", "modprobe") and humano:
+        if prog in ("insmod", "rmmod", "modprobe") and humano and not ("-n" in argv or "--dry-run" in argv):
             a.append(("alta", "modulo_kernel", "%s carregou/removeu módulo do kernel: %s" % (quem, cmd)))
-        if prog in ("usermod", "passwd", "chpasswd", "visudo", "gpasswd", "chage") and humano:
+        if prog in ("usermod", "passwd", "chpasswd", "visudo", "gpasswd", "chage") and humano \
+                and not _so_consulta_conta(prog, argv) and not (prog == "visudo" and ("-c" in argv or "--check" in argv)):
             a.append(("media", "contas", "%s alterou contas ou permissões: %s" % (quem, cmd)))
         if prog == "systemd-run" and humano:
             a.append(("media", "fora_da_sessao", "%s iniciou processo fora da sessão (systemd-run): %s" % (quem, cmd)))
@@ -199,10 +307,12 @@ def regras_evento(ev):
         a.append(("media", "historico", "%s tentou apagar ou esconder o histórico do shell" % quem))
     elif tipo == "arquivo" and humano:
         ch = ev.get("chave") or ""
-        if ch in ("aud_config", "aud_logs", "aud_agente"):
-            a.append(("alta", "arquivos_auditoria", "%s alterou arquivos da auditoria: %s" % (quem, cmd)))
-        elif ch in ("aud_privilegio", "aud_pam", "aud_ssh", "aud_persistencia"):
-            a.append(("media", ch, "%s alterou configuração sensível: %s" % (quem, cmd)))
+        acao = acao_do_evento(ev)
+        if acao in ACOES_ALTERAM:  # leitura, execução e troca de data não são alteração
+            if ch in ("aud_config", "aud_logs", "aud_agente"):
+                a.append(("alta", "arquivos_auditoria", "%s %s arquivo da auditoria: %s" % (quem, acao, _alvo(ev))))
+            elif ch in ("aud_privilegio", "aud_pam", "aud_ssh", "aud_persistencia"):
+                a.append(("media", ch, "%s %s configuração sensível: %s" % (quem, acao, _alvo(ev))))
     elif tipo == "syscall" and humano and ev.get("chave") in ("aud_modulo", "aud_bpf"):
         a.append(("alta", ev["chave"], "%s usou %s (%s)" % (quem, ev.get("syscall"), ev.get("comm"))))
     elif tipo == "config_auditoria":
@@ -218,22 +328,124 @@ def regras_evento(ev):
         elif re.search(r"(^|\s)enabled=0", cmd):
             a.append(("alta", "config_auditoria", "Auditoria do kernel desligada: %s" % cmd))
         elif op == "remove_rule":  # recarga de regras pelo sistema (boot, augenrules)
-            a.append(("media", "regras_recarregadas", "Regras do auditd recarregadas pelo sistema: %s" % cmd))
+            a.append(("info", "regras_recarregadas", "Regras do auditd recarregadas pelo sistema"))
     elif tipo == "daemon_auditoria" and ev.get("operacao") in ("DAEMON_END", "DAEMON_ABORT"):
         a.append(("alta", "auditd_parou", "auditd foi encerrado (%s)" % ev.get("operacao")))
-    elif tipo == "servico" and ev.get("operacao") == "SERVICE_STOP" and "audit" in (ev.get("unidade") or ""):
-        a.append(("alta", "auditd_parou", "Serviço %s foi parado" % ev.get("unidade")))
+    elif tipo == "servico" and ev.get("operacao") == "SERVICE_STOP":
+        unidade = (ev.get("unidade") or "").replace(".service", "")
+        if unidade in SERVICOS_CRITICOS:
+            a.append(("alta", "auditd_parou", "Serviço %s foi parado" % unidade))
     elif tipo == "anomalia":
-        a.append(("alta", "anomalia", "Anomalia: %s" % cmd))
+        op = ev.get("operacao") or cmd
+        dono = " ".join(x for x in (ev.get("comm"), ev.get("exe")) if x)
+        if op == "ANOM_ABEND":  # um programa travou (core dump): só é grave se for a própria auditoria
+            if re.search(r"auditd|auditoria", dono):
+                a.append(("alta", "anomalia", "Processo da auditoria travou: %s" % dono))
+            else:
+                a.append(("info", "programa_travou", "Programa travou: %s" % (dono or "?")))
+        elif op == "ANOM_PROMISCUOUS" and not humano:
+            a.append(("info", "anomalia", "Interface de rede em modo promíscuo (pelo sistema)"))
+        elif op in ("spool_apagado", "log_removido", "log_truncado"):
+            a.append(("alta", "anomalia", "Anomalia: %s" % cmd))
+        else:
+            a.append(("media", "anomalia", "Anomalia: %s" % cmd))
     elif tipo in ("autenticacao", "sudo", "login") and ev.get("sucesso") is False:
         a.append(("media", "falha_" + tipo, "Falha de %s: %s (usuário %s)" % (tipo, cmd, quem)))
     elif tipo == "privilegio" and ev.get("conta_destino") == "root":
         a.append(("info", "virou_root", "%s virou root com %s" % (quem, ev.get("programa"))))
     elif tipo == "sudo" and ev.get("sucesso"):
         a.append(("info", "sudo", "%s usou sudo: %s" % (quem, cmd)))
+    elif tipo == "conta" and re.match(r"(display|query|list|show)", ev.get("operacao") or "", re.I):
+        pass  # chage -l / passwd -S também geram USER_CHAUTHTOK, só que com op=display...: é consulta
     elif tipo == "conta":
         a.append(("media", "contas", "Conta alterada: %s (%s)" % (cmd, "pelo sistema, sem login" if quem.startswith("o sistema") else "por " + quem)))
     return a
+
+
+# --------------------------------------------------------------------------
+# Comando digitado ou automático
+# --------------------------------------------------------------------------
+# Um comando é "digitado" quando o processo pai é um shell interativo da sessão
+# (ou um sudo/su/env... que o próprio usuário digitou). Tudo o que nasce de um
+# script, do motd, do .bashrc, do cron ou de um programa é "automático" e fica
+# ligado ao comando digitado que o originou ("via"). Processos sem login são "sistema".
+SHELLS = {"bash", "sh", "dash", "zsh", "ksh", "fish", "tcsh", "csh", "mksh", "ash"}
+TRANSPARENTES = {"sudo", "su", "doas", "runuser", "env", "nice", "nohup", "time", "timeout", "stdbuf",
+                 "ionice", "taskset", "chrt", "setsid", "xargs"}
+# Coisas que o .bashrc e o /etc/profile rodam sozinhos no login
+RUIDO_LOGIN = [re.compile(x) for x in (r"update-motd", r"^run-parts", r"lesspipe", r"^dircolors", r"locale-check",
+                                       r"^groups$", r"debuginfod", r"^mesg n$", r"clear_console", r"^uname -[orms]+$",
+                                       r"command-not-found", r"^tput ", r"^id -[ung]+$")]
+# O .bashrc/profile roda em rajada: cada comando sai milissegundos depois do anterior.
+# Ninguém digita um comando menos de meio segundo depois do shell abrir (o prompt nem apareceu).
+JANELA_LOGIN = 0.5
+JANELA_HERANCA = 1.0
+
+
+def prog_de(argv, exe=None):
+    p = os.path.basename(argv[0]) if argv else os.path.basename(exe or "")
+    return p.lstrip("-")
+
+
+def shell_interativo(argv, tty):
+    if not argv or prog_de(argv) not in SHELLS:
+        return False
+    if not tty or tty in ("(none)", "none", "?"):
+        return False
+    for x in argv[1:]:
+        if x == "-c" or (x.startswith("-") and not x.startswith("--") and "c" in x[1:]):
+            return False   # bash -c "...": roda um comando e sai
+        if not x.startswith("-"):
+            return False   # bash script.sh
+    return True
+
+
+def classificar_exec(ev, pai, rajada_login=False, anterior=None):
+    """Devolve (origem, via) de um evento exec.
+
+    `pai` é o exec do processo pai (ou None se não houver). `rajada_login` diz se o
+    exec anterior no mesmo terminal foi a abertura de um shell ou um comando de login,
+    há menos de JANELA_LOGIN segundos (ou seja, o .bashrc ainda está rodando).
+    `anterior` é o exec imediatamente anterior no mesmo terminal, se veio há menos de
+    JANELA_HERANCA segundos: serve quando o pai não fez exec (subshell, sudo com use_pty).
+    """
+    if ev.get("auid") in (None, AUID_VAZIO, -1):
+        return "sistema", None
+    cmd = ev.get("cmd") or ""
+    ruido = any(r.search(cmd) for r in RUIDO_LOGIN)
+    if pai is None:
+        # Sem o exec do pai: o próprio shell da sessão (filho do sshd/login), filhos de um
+        # sudo com use_pty (o pai é um sudo bifurcado, que não faz exec), subshells "( ... )"
+        # e "$( ... )" (inclusive os do .bashrc).
+        if ruido or rajada_login or shell_interativo(ev.get("argv") or cmd.split(), ev.get("tty")):
+            return "automatico", "login"
+        if ev.get("tty") and ev["tty"] not in ("(none)", "none", "?"):
+            if anterior:   # algo acabou de rodar neste terminal: este processo quase certamente é dele
+                if anterior.get("origem") == "automatico":
+                    return "automatico", anterior.get("via")
+                if anterior.get("origem") == "digitado":
+                    ant_argv = (anterior.get("_dados") or {}).get("argv") or (anterior.get("cmd") or "").split()
+                    if prog_de(ant_argv, anterior.get("exe")) in TRANSPARENTES:
+                        return "digitado", None       # sudo comando (o sudo bifurca antes do exec)
+                    return "automatico", (anterior.get("cmd") or "")[:200]
+            return "digitado", None
+        return "automatico", None   # cron, ssh sem terminal (ansible etc.)
+    pai_dados = pai.get("_dados") or {}
+    pai_argv = pai_dados.get("argv") or (pai.get("cmd") or "").split()
+    pai_prog = prog_de(pai_argv, pai.get("exe"))
+    if shell_interativo(pai_argv, pai.get("tty")):
+        if ruido or rajada_login:
+            return "automatico", "login"
+        return "digitado", None
+    if pai.get("origem") == "digitado":
+        if pai_prog in TRANSPARENTES:   # sudo comando, env X=1 comando...
+            if shell_interativo(ev.get("argv") or cmd.split(), ev.get("tty")):
+                return "automatico", (pai.get("cmd") or "")[:200]   # o shell aberto por "su - bob"
+            return "digitado", None
+        return "automatico", (pai.get("cmd") or "")[:200]
+    if pai.get("origem") == "automatico":
+        return "automatico", pai.get("via")
+    return "automatico", None
 
 
 # --------------------------------------------------------------------------
@@ -249,6 +461,82 @@ class Nucleo:
     def __init__(self, conf):
         self.conf = conf
         self.db = Banco(conf["banco"])
+        if conf.get("servicos_criticos"):
+            SERVICOS_CRITICOS.clear()
+            SERVICOS_CRITICOS.update(x.replace(".service", "") for x in conf["servicos_criticos"].split())
+
+    # ---- digitado x automático ----
+    def _pai(self, host, ev):
+        if ev.get("ppid") is None:
+            return None
+        r = self.db.um("SELECT id, ts, cmd, exe, tty, origem, via, dados FROM eventos WHERE host=? AND boot_id IS ? AND ses IS ? "
+                       "AND pid=? AND tipo='exec' AND ts <= ? ORDER BY ts DESC, id DESC LIMIT 1",
+                       (host, ev.get("boot_id"), ev.get("ses"), ev["ppid"], ev["ts"] + 0.01))
+        if r:
+            d = json.loads(r.pop("dados"))
+            r["_dados"] = {"argv": d.get("argv")}
+        return r
+
+    def _anterior(self, host, ev):
+        """Exec anterior no mesmo terminal da mesma sessão, se veio há menos de JANELA_HERANCA s."""
+        tty = ev.get("tty")
+        if not tty or tty in ("(none)", "none", "?"):
+            return None
+        r = self.db.um("SELECT ts, cmd, exe, tty, origem, via, dados FROM eventos WHERE host=? AND boot_id IS ? AND ses IS ? AND tty=? "
+                       "AND tipo='exec' AND ts <= ? AND id < ? ORDER BY ts DESC, id DESC LIMIT 1",
+                       (host, ev.get("boot_id"), ev.get("ses"), tty, ev["ts"], ev.get("id") or 2 ** 62))
+        if not r or ev["ts"] - r["ts"] >= JANELA_HERANCA:
+            return None
+        r["_dados"] = {"argv": json.loads(r.pop("dados")).get("argv")}
+        return r
+
+    def classificar(self, host, ev):
+        ant = self._anterior(host, ev)
+        rajada = bool(ant) and ev["ts"] - ant["ts"] < JANELA_LOGIN and (
+            (ant["origem"] == "automatico" and ant["via"] == "login")
+            or shell_interativo(ant["_dados"]["argv"] or (ant["cmd"] or "").split(), ant["tty"]))
+        return classificar_exec(ev, self._pai(host, ev), rajada, ant)
+
+    def reclassificar(self, host=None, tudo=False, lote=5000):
+        """Calcula origem/via dos comandos guardados antes da v1.1.1 (ou de todos, com tudo=True)."""
+        total = 0
+        while True:
+            where = "tipo='exec'" + ("" if tudo else " AND origem IS NULL") + (" AND host=?" if host else "")
+            args = [host] if host else []
+            if tudo:
+                where += " AND id > ?"
+                args.append(getattr(self, "_ultimo_reclass", 0))
+            linhas = self.db.q("SELECT id, host, ts, boot_id, ses, auid, pid, ppid, tty, cmd, exe, dados FROM eventos WHERE %s "
+                               "ORDER BY id LIMIT ?" % where, args + [lote])
+            if not linhas:
+                break
+            with self.db.escrita:
+                c = self.db.con()
+                c.execute("BEGIN IMMEDIATE")
+                for l in linhas:
+                    l["argv"] = json.loads(l.pop("dados")).get("argv")
+                    origem, via = self.classificar(l["host"], l)
+                    c.execute("UPDATE eventos SET origem=?, via=? WHERE id=?", (origem, via, l["id"]))
+                c.execute("COMMIT")
+            total += len(linhas)
+            self._ultimo_reclass = linhas[-1]["id"]
+        self._ultimo_reclass = 0
+        return total
+
+    def _contador(self, host, nome, ativo):
+        """Conta pulsos seguidos em que algo vale (para não alertar no meio de uma recarga de regras)."""
+        h = self.db.um("SELECT condicoes FROM hosts WHERE nome=?", (host,))
+        cond = json.loads(h["condicoes"] or "{}") if h else {}
+        cond[nome] = (cond.get(nome) or 0) + 1 if ativo else 0
+        self.db.con().execute("UPDATE hosts SET condicoes=? WHERE nome=?", (json.dumps(cond), host))
+        return cond[nome]
+
+    def _guardar(self, host, nome, valor):
+        h = self.db.um("SELECT condicoes FROM hosts WHERE nome=?", (host,))
+        cond = json.loads(h["condicoes"] or "{}") if h else {}
+        cond[nome] = valor
+        self.db.con().execute("UPDATE hosts SET condicoes=? WHERE nome=?", (json.dumps(cond), host))
+        return cond
 
     # ---- alertas ----
     def alertar(self, sev, regra, titulo, host=None, detalhe=None, ev=None, evento_id=None):
@@ -328,15 +616,19 @@ class Nucleo:
                                      % (host, seq - ult_seq - 1, ult_seq + 1, seq - 1), host=host)
                     elif ult_hash is not None and ev["hash_anterior"] != ult_hash:
                         self.alertar("alta", "cadeia_quebrada", "%s: cadeia de hash quebrada no seq %d" % (host, seq), host=host)
+                    origem = via = None
+                    if ev.get("tipo") == "exec":
+                        origem, via = self.classificar(host, ev)
                     cur = c.execute(
                         """INSERT INTO eventos(host, epoca, seq, ts, tipo, boot_id, ses, auid, usuario, uid, usuario_real, euid,
-                           usuario_efetivo, pid, ppid, tty, exe, comm, cwd, cmd, sucesso, chave, dados, hash, hash_anterior, recebido)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           usuario_efetivo, pid, ppid, tty, exe, comm, cwd, cmd, sucesso, chave, dados, hash, hash_anterior, recebido,
+                           origem, via)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (host, epoca, seq, ev["ts"], ev.get("tipo", "?"), ev.get("boot_id"), ev.get("ses"), ev.get("auid"),
                          ev.get("usuario"), ev.get("uid"), ev.get("usuario_real"), ev.get("euid"), ev.get("usuario_efetivo"),
                          ev.get("pid"), ev.get("ppid"), ev.get("tty"), ev.get("exe"), ev.get("comm"), ev.get("cwd"),
                          ev.get("cmd"), None if ev.get("sucesso") is None else int(bool(ev.get("sucesso"))), ev.get("chave"),
-                         canonico(ev), ev["hash"], ev.get("hash_anterior"), time.time()))
+                         canonico(ev), ev["hash"], ev.get("hash_anterior"), time.time(), origem, via))
                     novos.append((cur.lastrowid, ev))
                     ult_seq, ult_hash = seq, ev["hash"]
                 c.execute("UPDATE hosts SET epoca=?, ultimo_seq=?, ultimo_hash=?, ultimo_contato=? WHERE nome=?",
@@ -383,13 +675,7 @@ class Nucleo:
                 self._condicao(host, "coletor_parado", (p.get("coletor_idade") or 0) > 3 * 30, "alta",
                                "Coletor do agente parado em %s há %ss" % (host, p.get("coletor_idade")),
                                "Coletor voltou em %s" % host)
-                self._condicao(host, "sem_regras", aud.get("ativo") and (aud.get("regras") or 0) < 3, "alta",
-                               "%s está com %s regras de auditoria carregadas" % (host, aud.get("regras")),
-                               "Regras de auditoria recarregadas em %s" % host)
-                if aud_ant.get("regras") and aud.get("regras") is not None and aud["regras"] < aud_ant["regras"] \
-                        and p.get("boot_id") == ant.get("boot_id"):
-                    self.alertar("alta", "regras_removidas", "%s: regras de auditoria caíram de %s para %s"
-                                 % (host, aud_ant["regras"], aud["regras"]), host=host)
+                self._pulso_regras(host, host_row, aud, p, ant)
                 if aud_ant.get("perdidos") is not None and (aud.get("perdidos") or 0) > aud_ant["perdidos"]:
                     self.alertar("media", "eventos_perdidos", "%s: kernel perdeu %d eventos (backlog cheio?)"
                                  % (host, aud["perdidos"] - aud_ant["perdidos"]), host=host)
@@ -401,6 +687,56 @@ class Nucleo:
                 c.execute("ROLLBACK")
                 raise
         return {"ok": True}
+
+    def _pulso_regras(self, host, host_row, aud, p, ant):
+        """Confere a quantidade de regras carregadas.
+
+        Com `regras-esperadas` definido para o servidor, compara com esse número. Sem ele,
+        usa como referência a maior quantidade que ficou estável neste boot. Só alerta
+        quando a falta se repete em dois pulsos seguidos: durante um `augenrules --load`
+        as regras são apagadas e recarregadas, e um pulso no meio disso não é problema.
+        """
+        regras = aud.get("regras")
+        if not aud.get("ativo") or regras is None:
+            return
+        cond = json.loads((self.db.um("SELECT condicoes FROM hosts WHERE nome=?", (host,)) or {}).get("condicoes") or "{}")
+        if p.get("boot_id") != ant.get("boot_id"):
+            cond = self._guardar(host, "_regras_ref", None)
+        esperado = host_row.get("regras_esperadas")
+        if not esperado:
+            ref, ant_n = cond.get("_regras_ref"), (ant.get("auditd") or {}).get("regras")
+            if ant_n == regras and (ref is None or regras > ref):
+                self._guardar(host, "_regras_ref", regras)   # estável por dois pulsos: vira referência
+            esperado = cond.get("_regras_ref")
+        poucas = regras < 3
+        abaixo = bool(esperado) and regras < esperado
+        n = self._contador(host, "_regras_faltando", poucas or abaixo)
+        self._condicao(host, "sem_regras", poucas and n >= 2, "alta",
+                       "%s está com só %s regras de auditoria carregadas" % (host, regras),
+                       "Regras de auditoria recarregadas em %s" % host)
+        dica = "" if host_row.get("regras_esperadas") else \
+            " Se a mudança foi de propósito, ajuste com: auditoria_central.py regras-esperadas %s %s" % (host, regras)
+        self._condicao(host, "regras_abaixo_do_esperado", abaixo and not poucas and n >= 2, "alta",
+                       "%s está com %s regras de auditoria, esperado %s.%s" % (host, regras, esperado, dica),
+                       "%s voltou a ter as %s regras de auditoria esperadas" % (host, esperado))
+
+    def definir_regras_esperadas(self, host, valor):
+        h = self.db.um("SELECT ultimo_pulso FROM hosts WHERE nome=?", (host,))
+        if not h:
+            raise Erro(404, "servidor %s não cadastrado" % host)
+        if valor in ("auto", "atual"):
+            valor = (json.loads(h["ultimo_pulso"] or "{}").get("auditd") or {}).get("regras")
+            if valor is None:
+                raise Erro(400, "%s ainda não mandou a contagem de regras" % host)
+        elif valor in (None, "", "nenhum", "0", 0):
+            valor = None
+        else:
+            valor = int(valor)
+            if valor < 1:
+                raise Erro(400, "quantidade inválida")
+        with self.db.escrita:
+            self.db.con().execute("UPDATE hosts SET regras_esperadas=? WHERE nome=?", (valor, host))
+        return {"host": host, "regras_esperadas": valor}
 
     def vigiar(self):
         """Thread: alerta quando um servidor para de mandar pulsos."""
@@ -455,11 +791,19 @@ class Nucleo:
             where.append("(euid = 0 OR uid = 0) AND auid IS NOT NULL AND auid NOT IN (0, %d)" % AUID_VAZIO)
         if f.get("humano") in ("1", 1, True, "true"):
             where.append("auid IS NOT NULL AND auid != %d" % AUID_VAZIO)
+        if f.get("so_digitados") in ("1", 1, True, "true"):
+            # esconde comandos que rodaram sozinhos (scripts, .bashrc, cron, serviços);
+            # eventos de outros tipos e comandos antigos ainda sem classificação continuam
+            where.append("NOT (tipo = 'exec' AND origem IN ('automatico', 'sistema'))")
+        if f.get("origem"):
+            ors = [o for o in str(f["origem"]).split(",") if o]
+            where.append("origem IN (%s)" % ",".join("?" * len(ors)))
+            args += ors
         if f.get("antes_id"):
             where.append("id < ?")
             args.append(int(f["antes_id"]))
         sql = ("SELECT id, host, ts, tipo, boot_id, ses, auid, usuario, uid, usuario_real, euid, usuario_efetivo, pid, ppid, "
-               "tty, exe, comm, cwd, cmd, sucesso, chave FROM eventos WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where))
+               "tty, exe, comm, cwd, cmd, sucesso, chave, origem, via FROM eventos WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where))
         return self.db.q(sql, args + [min(int(limite), 5000)])
 
     def sessoes(self, f, limite=200):
@@ -477,7 +821,8 @@ class Nucleo:
         sql = """SELECT host, boot_id, ses, MIN(ts) AS inicio, MAX(ts) AS fim,
                    MAX(CASE WHEN auid != %d THEN usuario END) AS usuario,
                    SUM(tipo='exec') AS processos, SUM(tipo='teclas') AS blocos_teclas,
-                   SUM(tipo='exec' AND euid=0) AS como_root,
+                   SUM(tipo='exec' AND COALESCE(origem, 'digitado') = 'digitado') AS digitados,
+                   SUM(tipo='exec' AND euid=0 AND COALESCE(origem, 'digitado') = 'digitado') AS como_root,
                    SUM(tipo IN ('privilegio','sudo')) AS elevacoes,
                    MAX(CASE WHEN tipo IN ('login','sessao_inicio') THEN json_extract(dados,'$.origem') END) AS origem,
                    MAX(tty) AS tty,
@@ -497,7 +842,7 @@ class Nucleo:
             r = self.db.um("SELECT boot_id FROM eventos WHERE host=? AND ses=? ORDER BY ts DESC LIMIT 1", (host, int(ses)))
             boot = r["boot_id"] if r else None
         evs = self.db.q("SELECT id, ts, tipo, auid, usuario, uid, usuario_real, euid, usuario_efetivo, pid, ppid, tty, exe, comm, "
-                        "cwd, cmd, sucesso, chave, dados FROM eventos WHERE host=? AND boot_id=? AND ses=? ORDER BY ts, seq",
+                        "cwd, cmd, sucesso, chave, origem AS origem_cmd, via, dados FROM eventos WHERE host=? AND boot_id=? AND ses=? ORDER BY ts, seq",
                         (host, boot, int(ses)))
         # teclas repassadas pelo sudo repetem as do shell de dentro (agentes antigos ainda mandam)
         evs = [e for e in evs if not (e["tipo"] == "teclas" and e.get("comm") == "sudo")]
@@ -509,27 +854,70 @@ class Nucleo:
         alertas = self.db.q("SELECT * FROM alertas WHERE host=? AND boot_id=? AND ses=? ORDER BY ts", (host, boot, int(ses)))
         return {"host": host, "boot_id": boot, "ses": int(ses), "eventos": evs, "alertas": alertas}
 
-    def alertas(self, f, limite=300):
+    def _filtro_alertas(self, f):
         where, args = ["1=1"], []
-        if f.get("severidade"):
-            sv = f["severidade"].split(",")
-            where.append("severidade IN (%s)" % ",".join("?" * len(sv)))
-            args += sv
-        if f.get("host"):
-            where.append("host = ?")
-            args.append(f["host"])
-        if f.get("pendentes") in ("1", True):
+        for campo, coluna in (("severidade", "severidade"), ("regra", "regra"), ("host", "host")):
+            if f.get(campo):
+                vals = [v for v in str(f[campo]).split(",") if v]
+                where.append("%s IN (%s)" % (coluna, ",".join("?" * len(vals))))
+                args += vals
+        if f.get("usuario"):
+            where.append("usuario = ?")
+            args.append(f["usuario"])
+        if f.get("texto"):
+            where.append("(titulo LIKE ? OR detalhe LIKE ?)")
+            args += ["%" + f["texto"] + "%"] * 2
+        if f.get("pendentes") in ("1", 1, True, "true"):
             where.append("reconhecido = 0")
+        if f.get("reconhecidos") in ("1", 1, True, "true"):
+            where.append("reconhecido = 1")
         if f.get("desde"):
             where.append("ts >= ?")
             args.append(para_ts(f["desde"]))
-        return self.db.q("SELECT * FROM alertas WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where), args + [int(limite)])
+        if f.get("ate"):
+            where.append("ts <= ?")
+            args.append(para_ts(f["ate"]))
+        return where, args
+
+    def alertas(self, f, limite=300):
+        where, args = self._filtro_alertas(f)
+        return self.db.q("SELECT * FROM alertas WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where),
+                         args + [min(int(limite), 5000)])
+
+    def reconhecer(self, quem, ids=None, filtro=None, nota=None, reabrir=False):
+        """Marca alertas como vistos (ou reabre). `ids` = lista de ids; `filtro` = mesmos filtros da lista.
+
+        Com filtro, só pega os pendentes que batem com ele. Sem ids nem filtro, não faz nada
+        (para ninguém reconhecer tudo por engano).
+        """
+        if ids:
+            ids = [int(i) for i in ids][:5000]
+            where, args = ["id IN (%s)" % ",".join("?" * len(ids))], ids
+        elif filtro and any(filtro.get(k) for k in ("regra", "host", "severidade", "usuario", "texto", "desde", "ate")):
+            where, args = self._filtro_alertas(dict(filtro, pendentes=None, reconhecidos=None))
+            where.append("reconhecido = %d" % (1 if reabrir else 0))
+        else:
+            raise Erro(400, "diga quais alertas (ids ou um filtro como regra/servidor)")
+        if nota is not None:
+            nota = str(nota)[:500]
+        with self.db.escrita:
+            c = self.db.con()
+            if reabrir:
+                cur = c.execute("UPDATE alertas SET reconhecido=0, reconhecido_por=NULL, reconhecido_em=NULL WHERE %s"
+                                % " AND ".join(where), args)
+            else:
+                cur = c.execute("UPDATE alertas SET reconhecido=1, reconhecido_por=?, reconhecido_em=?, nota=COALESCE(?, nota) "
+                                "WHERE %s" % " AND ".join(where), [quem, time.time(), nota] + args)
+        return {"ok": True, "alterados": cur.rowcount}
 
     def hosts(self):
         out = []
-        for h in self.db.q("SELECT nome, criado, ultimo_contato, ultimo_pulso, epoca, ultimo_seq, boot_id, condicoes FROM hosts ORDER BY nome"):
+        for h in self.db.q("SELECT nome, criado, ultimo_contato, ultimo_pulso, epoca, ultimo_seq, boot_id, condicoes, regras_esperadas "
+                           "FROM hosts ORDER BY nome"):
             h["ultimo_pulso"] = json.loads(h["ultimo_pulso"] or "{}")
-            h["condicoes"] = [k for k, v in json.loads(h["condicoes"] or "{}").items() if v]
+            cond = json.loads(h["condicoes"] or "{}")
+            h["regras_referencia"] = h["regras_esperadas"] or cond.get("_regras_ref")
+            h["condicoes"] = [k for k, v in cond.items() if v is True]
             h["sem_contato_s"] = round(time.time() - h["ultimo_contato"]) if h["ultimo_contato"] else None
             h["eventos"] = self.db.um("SELECT COUNT(*) n FROM eventos WHERE host=?", (h["nome"],))["n"]
             out.append(h)
@@ -562,10 +950,12 @@ class Nucleo:
         return {
             "hosts": self.db.um("SELECT COUNT(*) n FROM hosts")["n"],
             "eventos_24h": self.db.um("SELECT COUNT(*) n FROM eventos WHERE ts>=?", (dia,))["n"],
-            "comandos_root_24h": self.db.um("SELECT COUNT(*) n FROM eventos WHERE ts>=? AND tipo='exec' AND euid=0 AND auid NOT IN (0, ?)", (dia, AUID_VAZIO))["n"],
+            "comandos_root_24h": self.db.um("SELECT COUNT(*) n FROM eventos WHERE ts>=? AND tipo='exec' AND euid=0 AND auid NOT IN (0, ?) "
+                                              "AND COALESCE(origem, 'digitado') = 'digitado'", (dia, AUID_VAZIO))["n"],
             "alertas_pendentes": self.db.um("SELECT COUNT(*) n FROM alertas WHERE reconhecido=0 AND severidade='alta'")["n"],
             "usuarios": [r["usuario"] for r in self.db.q("SELECT DISTINCT usuario FROM eventos WHERE usuario IS NOT NULL AND usuario != 'unset' ORDER BY usuario")],
             "servidores": [r["nome"] for r in self.db.q("SELECT nome FROM hosts ORDER BY nome")],
+            "regras_alerta": [r["regra"] for r in self.db.q("SELECT DISTINCT regra FROM alertas ORDER BY regra")],
         }
 
 
@@ -662,15 +1052,23 @@ class Manipulador(http.server.BaseHTTPRequestHandler):
                 return self._json({"erro": "usuário ou senha incorretos"}, 401)
             if rota == "/api/v1/logout":
                 return self._json({"ok": True}, extra={"Set-Cookie": self._cookie("", 0)})
-            m = re.match(r"^/api/v1/alertas/(\d+)/reconhecer$", rota)
-            if m:
-                if not self._logado():
+            if rota.startswith("/api/v1/alertas") or rota.startswith("/api/v1/hosts/"):
+                quem = self._logado()
+                if not quem:
                     return self._json({"erro": "faça login"}, 401)
                 if self.headers.get("X-Requested-With") != "painel":
                     return self._json({"erro": "requisição recusada"}, 403)
-                with self.nucleo.db.escrita:
-                    self.nucleo.db.con().execute("UPDATE alertas SET reconhecido=1 WHERE id=?", (int(m.group(1)),))
-                return self._json({"ok": True})
+                d = json.loads(corpo.decode() or "{}")
+                n = self.nucleo
+                m = re.match(r"^/api/v1/alertas/(\d+)/(reconhecer|reabrir)$", rota)
+                if m:
+                    return self._json(n.reconhecer(quem, ids=[m.group(1)], nota=d.get("nota"), reabrir=m.group(2) == "reabrir"))
+                if rota in ("/api/v1/alertas/reconhecer", "/api/v1/alertas/reabrir"):
+                    return self._json(n.reconhecer(quem, ids=d.get("ids"), filtro=d.get("filtro"), nota=d.get("nota"),
+                                                   reabrir=rota.endswith("reabrir")))
+                m = re.match(r"^/api/v1/hosts/([A-Za-z0-9._\-]{1,100})/regras-esperadas$", rota)
+                if m:
+                    return self._json(n.definir_regras_esperadas(m.group(1), d.get("valor")))
             self._json({"erro": "não encontrado"}, 404)
         except Erro as e:
             self._json({"erro": str(e)}, e.codigo)
@@ -745,6 +1143,8 @@ def carregar_conf(caminho):
         "retencao_dias": c.getint("retencao_dias", 365), "limite_sem_contato": c.getint("limite_sem_contato", 120),
         "usuario": p.get("usuario", "admin"), "senha_hash": p.get("senha_hash", ""),
         "segredo_sessao": p.get("segredo_sessao", ""),
+        # serviços cujo fim gera alerta (separados por espaço); os oneshot de backup/healthcheck ficam de fora
+        "servicos_criticos": c.get("servicos_criticos", ""),
     }
 
 
@@ -781,6 +1181,15 @@ def tabela(linhas, colunas):
         print("  ".join(str(l.get(c) if l.get(c) is not None else "")[:70].ljust(larg[c]) for c in colunas))
 
 
+def _reclassificar_fundo(nucleo):
+    try:
+        n = nucleo.reclassificar()
+        if n:
+            log.info("%d comandos antigos classificados entre digitados e automáticos", n)
+    except Exception:
+        log.exception("falha ao classificar comandos antigos")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Central de auditoria de usuários Linux")
     ap.add_argument("-c", "--conf", default=CONF_PADRAO)
@@ -812,9 +1221,23 @@ def main():
     se.add_argument("--boot")
     se.add_argument("--teclas", action="store_true", help="mostra só o que foi digitado")
     al = sub.add_parser("alertas")
-    al.add_argument("--severidade")
-    al.add_argument("--host")
-    al.add_argument("--desde")
+    for o in ("severidade", "host", "desde", "ate", "regra", "usuario", "texto"):
+        al.add_argument("--" + o)
+    al.add_argument("--pendentes", action="store_true")
+    al.add_argument("--limite", type=int, default=300)
+    rc = sub.add_parser("reconhecer", help="marca alertas como vistos")
+    rc.add_argument("ids", nargs="*", type=int)
+    for o in ("regra", "host", "severidade", "desde", "ate", "usuario"):
+        rc.add_argument("--" + o)
+    rc.add_argument("--nota")
+    rc.add_argument("--por", default=os.environ.get("SUDO_USER") or os.environ.get("USER") or "cli")
+    rc.add_argument("--reabrir", action="store_true")
+    re_ = sub.add_parser("regras-esperadas", help="quantas regras de auditoria o servidor deve ter")
+    re_.add_argument("host")
+    re_.add_argument("valor", help="número, 'auto' (usa a quantidade atual) ou 'nenhum'")
+    rcl = sub.add_parser("reclassificar", help="separa digitados de automáticos nos comandos já guardados")
+    rcl.add_argument("--host")
+    rcl.add_argument("--tudo", action="store_true", help="refaz também os já classificados")
     v = sub.add_parser("verificar")
     v.add_argument("--host")
     a = ap.parse_args()
@@ -837,6 +1260,7 @@ def main():
         else:
             log.warning("rodando SEM TLS: use só atrás de um proxy HTTPS ou em rede de laboratório")
         threading.Thread(target=nucleo.vigiar, daemon=True).start()
+        threading.Thread(target=_reclassificar_fundo, args=(nucleo,), daemon=True).start()
         log.info("central %s ouvindo em %s:%d (%s)", VERSAO, conf["escutar"], conf["porta"], "https" if conf.get("tls") else "http")
         srv.serve_forever()
     elif a.cmd == "host-adicionar":
@@ -884,10 +1308,27 @@ def main():
         for al_ in s["alertas"]:
             print("ALERTA %s: %s" % (al_["severidade"], al_["titulo"]))
     elif a.cmd == "alertas":
-        r = nucleo.alertas(vars(a))
+        r = nucleo.alertas(vars(a), a.limite)
         for l in r:
             l["quando"] = hora(l["ts"])
-        tabela(list(reversed(r)), ["quando", "severidade", "host", "regra", "titulo"])
+            l["visto"] = (l.get("reconhecido_por") or "sim") if l["reconhecido"] else ""
+        tabela(list(reversed(r)), ["id", "quando", "severidade", "host", "regra", "visto", "titulo"])
+    elif a.cmd == "reconhecer":
+        filtro = {k: getattr(a, k) for k in ("regra", "host", "severidade", "desde", "ate", "usuario")}
+        try:
+            r = nucleo.reconhecer(a.por, ids=a.ids, filtro=filtro, nota=a.nota, reabrir=a.reabrir)
+        except Erro as e:
+            sys.exit(str(e))
+        print("%d alerta(s) %s" % (r["alterados"], "reabertos" if a.reabrir else "marcados como vistos"))
+    elif a.cmd == "regras-esperadas":
+        try:
+            r = nucleo.definir_regras_esperadas(a.host, a.valor)
+        except Erro as e:
+            sys.exit(str(e))
+        print("%s: %s" % (a.host, ("%d regras esperadas" % r["regras_esperadas"]) if r["regras_esperadas"]
+                          else "sem quantidade fixa (usa a maior quantidade estável como referência)"))
+    elif a.cmd == "reclassificar":
+        print("%d comandos classificados" % nucleo.reclassificar(a.host, a.tudo))
     elif a.cmd == "verificar":
         r = nucleo.verificar(a.host)
         ok = True

@@ -52,6 +52,7 @@
         <label>Até <input name="ate" type="datetime-local"></label>
         <label class="largo">Texto <input name="texto" placeholder="ex.: shadow, rm -rf, /etc/"></label>
         <label class="check"><input name="como_root" type="checkbox" value="1"> Só o que rodou como root</label>
+        <label class="check" title="Comandos que rodaram sozinhos: .bashrc, motd, filhos de scripts, cron e serviços"><input name="mostrar_auto" type="checkbox" value="1"> Mostrar comandos automáticos e do sistema</label>
         <button type="submit">Buscar</button>
       </form>
       <table class="dados">
@@ -70,7 +71,7 @@
         <button type="submit">Buscar</button>
       </form>
       <table class="dados">
-        <thead><tr><th>Início</th><th>Fim</th><th>Servidor</th><th>Sessão</th><th>Usuário</th><th>Origem</th><th>Processos</th><th>Como root</th><th>sudo/su</th><th>Alertas</th></tr></thead>
+        <thead><tr><th>Início</th><th>Fim</th><th>Servidor</th><th>Sessão</th><th>Usuário</th><th>Origem</th><th title="digitados / todos os processos">Comandos digitados</th><th>Digitados como root</th><th>sudo/su</th><th>Alertas</th></tr></thead>
         <tbody id="t-sessoes"></tbody>
       </table>
     </section>
@@ -83,7 +84,7 @@
         <button data-visao="linha" class="ativa">Linha do tempo</button>
         <button data-visao="teclas">O que foi digitado</button>
         <button data-visao="arvore">Árvore de processos</button>
-        <label class="check"><input id="sem-ruido" type="checkbox" checked> Esconder scripts de login (motd, bashrc)</label>
+        <label class="check"><input id="mostrar-auto" type="checkbox"> Mostrar comandos automáticos (login, scripts, programas)</label>
       </div>
       <div id="sessao-corpo"></div>
     </section>
@@ -97,12 +98,36 @@
             <option value="">Todas</option>
           </select>
         </label>
+        <label>Período
+          <select name="periodo" id="al-periodo">
+            <option value="">Tudo</option>
+            <option value="3600">Última hora</option>
+            <option value="86400">Últimas 24 h</option>
+            <option value="604800">Últimos 7 dias</option>
+            <option value="custom">Escolher datas…</option>
+          </select>
+        </label>
+        <label class="al-datas oculto">Desde <input name="desde" type="datetime-local"></label>
+        <label class="al-datas oculto">Até <input name="ate" type="datetime-local"></label>
         <label>Servidor <select name="host" class="sel-host"></select></label>
-        <label class="check"><input name="pendentes" type="checkbox" value="1" checked> Só não reconhecidos</label>
+        <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
+        <label>Tipo de alerta <select name="regra" id="sel-regra"></select></label>
+        <label class="largo">Texto <input name="texto" placeholder="ex.: audit.log, chage"></label>
+        <label>Situação
+          <select name="situacao">
+            <option value="pendentes">Não reconhecidos</option>
+            <option value="reconhecidos">Já reconhecidos</option>
+            <option value="">Todos</option>
+          </select>
+        </label>
         <button type="submit">Atualizar</button>
       </form>
+      <div class="acoes-lote">
+        <span id="al-total" class="sutil"></span>
+        <button id="reconhecer-lista" class="discreto oculto">Reconhecer todos desta lista</button>
+      </div>
       <table class="dados">
-        <thead><tr><th>Quando</th><th>Severidade</th><th>Servidor</th><th>Usuário</th><th>O que houve</th><th></th></tr></thead>
+        <thead><tr><th>Quando</th><th>Severidade</th><th>Servidor</th><th>Usuário</th><th>O que houve</th><th>Ações</th></tr></thead>
         <tbody id="t-alertas"></tbody>
       </table>
     </section>

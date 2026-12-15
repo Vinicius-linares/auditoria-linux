@@ -37,7 +37,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSAO = "1.0.0"
+VERSAO = "1.1.1"
 GENESIS = "0" * 64
 CONF_PADRAO = "/etc/auditoria-agente/agente.conf"
 log = logging.getLogger("auditoria-agente")
@@ -250,6 +250,70 @@ class Montador:
         return False
 
 
+# O que um evento de arquivo fez. As regras "-w ... -p wa" disparam também quando um
+# programa só abre o arquivo com permissão de escrita, sem mudar nada. Por isso a
+# ação é tirada da syscall, das flags do open e do tipo de cada caminho.
+O_CREAT, O_TRUNC, O_APPEND = 0o100, 0o1000, 0o2000
+POS_FLAGS = {"open": 1, "openat": 2}
+ACOES_ALTERAM = {"criou", "apagou", "renomeou", "sobrescreveu", "acrescentou", "abriu para escrita",
+                 "mudou permissões", "mudou dono", "mudou atributos", "alterou"}
+
+
+# Números das syscalls no x86_64, para quando o log não vem "enriquecido" com os nomes
+SC_X86_64 = {2: "open", 257: "openat", 437: "openat2", 85: "creat", 76: "truncate", 77: "ftruncate",
+             82: "rename", 264: "renameat", 316: "renameat2", 87: "unlink", 263: "unlinkat", 84: "rmdir",
+             90: "chmod", 91: "fchmod", 268: "fchmodat", 92: "chown", 93: "fchown", 94: "lchown", 260: "fchownat",
+             83: "mkdir", 258: "mkdirat", 86: "link", 265: "linkat", 88: "symlink", 266: "symlinkat",
+             59: "execve", 322: "execveat", 188: "setxattr", 189: "lsetxattr", 190: "fsetxattr",
+             197: "removexattr", 198: "lremovexattr", 199: "fremovexattr", 132: "utime", 235: "utimes", 280: "utimensat"}
+
+
+def acao_arquivo(syscall, args, tipos_caminho):
+    sc = (syscall or "").lower()
+    if sc.isdigit():
+        sc = SC_X86_64.get(int(sc), sc)
+    tipos = {(t or "").upper() for t in tipos_caminho}
+    if sc.startswith("rename"):
+        return "renomeou"
+    if sc in ("unlink", "unlinkat", "rmdir"):
+        return "apagou"
+    if sc in ("execve", "execveat"):
+        return "executou"
+    if sc in ("chmod", "fchmod", "fchmodat", "fchmodat2"):
+        return "mudou permissões"
+    if sc in ("chown", "fchown", "lchown", "fchownat"):
+        return "mudou dono"
+    if "xattr" in sc:
+        return "mudou atributos"
+    if sc in ("utime", "utimes", "utimensat", "futimesat"):
+        return "mudou data"
+    if sc in ("truncate", "ftruncate"):
+        return "sobrescreveu"
+    if sc in ("mkdir", "mkdirat", "link", "linkat", "symlink", "symlinkat", "mknod", "mknodat"):
+        return "criou"
+    if sc in ("open", "openat", "creat", "openat2"):
+        if "CREATE" in tipos:
+            return "criou"
+        if sc == "creat":
+            return "sobrescreveu"
+        try:
+            flags = int(args[POS_FLAGS[sc]], 16)
+        except (KeyError, IndexError, ValueError, TypeError):
+            return "abriu para escrita"
+        if flags & O_TRUNC:
+            return "sobrescreveu"
+        if flags & O_APPEND:
+            return "acrescentou"
+        if flags & 3:
+            return "abriu para escrita"
+        return "leu"
+    if "DELETE" in tipos:
+        return "apagou"
+    if "CREATE" in tipos:
+        return "criou"
+    return "alterou"
+
+
 def _base(r, c, n):
     return {
         "ts": r["ts"], "serial": r["serial"],
@@ -299,7 +363,10 @@ def normalizar(regs):
                 if nome:
                     caminhos.append({"nome": nome, "tipo": p["c"].get("nametype")})
             ev["caminhos"] = caminhos
-            ev["cmd"] = " ".join("%s(%s)" % (x["nome"], (x["tipo"] or "").lower()) for x in caminhos) or nome_sc
+            ev["acao"] = acao_arquivo(nome_sc, [c.get("a%d" % i) for i in range(4)], [x["tipo"] for x in caminhos])
+            alvo = " ".join(x["nome"] for x in caminhos if (x["tipo"] or "").upper() != "PARENT") \
+                or " ".join(x["nome"] for x in caminhos)
+            ev["cmd"] = ("%s %s" % (ev["acao"], alvo)).strip() if alvo else nome_sc
             pt = por_tipo.get("PROCTITLE")
             if pt:
                 ev["processo"] = decodificar(pt[0]["c"].get("proctitle"), True).replace("\x00", " ")

@@ -49,6 +49,18 @@ check "Eventos perdidos pelo kernel" bash -o pipefail -c \
 check "Regras de auditoria carregadas" bash -o pipefail -c \
 'auditctl -l | grep -q aud_exec'
 
+# Quantidade carregada x quantidade do arquivo gerado pelo augenrules.
+# A contagem muda de servidor para servidor (arquitetura, regras locais), por isso
+# compara com o próprio /etc/audit/audit.rules em vez de um número fixo.
+REGRAS_ARQ=$(grep -cE '^[[:space:]]*-[awA][[:space:]]' /etc/audit/audit.rules 2>/dev/null || echo 0)
+REGRAS_KERNEL=$(auditctl -l 2>/dev/null | grep -c '^-' || true)
+if [ "$REGRAS_ARQ" -gt 0 ] && [ "$REGRAS_KERNEL" -ge "$REGRAS_ARQ" ]; then
+    printf "[OK] Regras no kernel: %s de %s do audit.rules\n" "$REGRAS_KERNEL" "$REGRAS_ARQ"
+else
+    printf "[FAIL] Regras no kernel: %s de %s do audit.rules (rode: augenrules --load)\n" "$REGRAS_KERNEL" "$REGRAS_ARQ"
+    RC=1
+fi
+
 check "Agendamento de backup" systemctl is-active --quiet \
 auditoria-backup.timer
 

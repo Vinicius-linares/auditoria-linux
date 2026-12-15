@@ -23,13 +23,18 @@
 ## ---------- 2. Proteção do próprio sistema de auditoria ----------
 -w /etc/audit/ -p wa -k aud_config
 -w /etc/libaudit.conf -p wa -k aud_config
--w /usr/sbin/auditctl -p x -k aud_tools
--w /usr/sbin/auditd -p x -k aud_tools
--w /usr/sbin/augenrules -p x -k aud_tools
--w /var/log/audit/ -p wa -k aud_logs
--w /opt/auditoria-agente/ -p wa -k aud_agente
--w /etc/auditoria-agente/ -p wa -k aud_agente
--w /var/lib/auditoria-agente/ -p a -k aud_agente
+## Ferramentas, logs e arquivos do agente: só o que parte de um login humano.
+## O auditd, o agente e os timers do sistema mexem nisso o tempo todo (a cada
+## pulso o agente roda "auditctl -s" e "auditctl -l"); sem o filtro de auid isso
+## enchia o painel de comandos que ninguém digitou. Se alguém apagar o log ou o
+## spool, o próprio agente percebe e gera alerta (log_removido, spool_apagado).
+-a always,exit -F path=/usr/sbin/auditctl -F perm=x -F auid!=unset -k aud_tools
+-a always,exit -F path=/usr/sbin/auditd -F perm=x -F auid!=unset -k aud_tools
+-a always,exit -F path=/usr/sbin/augenrules -F perm=x -F auid!=unset -k aud_tools
+-a always,exit -F dir=/var/log/audit/ -F perm=wa -F auid!=unset -k aud_logs
+-a always,exit -F dir=/opt/auditoria-agente/ -F perm=wa -F auid!=unset -k aud_agente
+-a always,exit -F dir=/etc/auditoria-agente/ -F perm=wa -F auid!=unset -k aud_agente
+-a always,exit -F dir=/var/lib/auditoria-agente/ -F perm=a -F auid!=unset -k aud_agente
 -a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k aud_modulo
 -a always,exit -F arch=b64 -S bpf -F auid!=unset -k aud_bpf
 -a always,exit -F arch=b64 -S ptrace -F auid!=unset -k aud_ptrace

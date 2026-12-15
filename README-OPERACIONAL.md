@@ -352,6 +352,16 @@ bash instalar-management.sh --check
 bash instalar-management.sh --install
 ```
 
+### Atualizar para a v1.1.1
+
+Veja [CHANGELOG.md](CHANGELOG.md), seção "Como atualizar". Em resumo: copie o agente e as
+regras em cada servidor e rode `augenrules --load`; atualize a central e o painel e reinicie
+`auditoria-central`. Depois, se quiser fixar a quantidade de regras de cada servidor:
+
+```bash
+python3 /opt/auditoria-central/auditoria_central.py -c /etc/auditoria-central/central.conf regras-esperadas NOME auto
+```
+
 ### Validar após instalação
 
 ```bash

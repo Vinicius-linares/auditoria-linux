@@ -108,6 +108,106 @@ class TestIngestao(unittest.TestCase):
         self.assertIn("epoca_nova", self.alertas())
         self.assertEqual(self.n.db.um("SELECT COUNT(*) n FROM eventos")["n"], 2)
 
+    def test_amostra_real_separa_digitados(self):
+        """As teclas gravadas na amostra são a prova: só o que aparece nelas pode ser "digitado"."""
+        self.enviar(lote(self.sp, eventos_da_amostra()))
+        dig = [e["cmd"] for e in reversed(self.n.buscar({"tipo": "exec", "origem": "digitado"}))]
+        self.assertEqual(dig, ["whoami", "ls --color=auto -la /tmp", "cat /etc/hostname", "sudo -i", "id", "head -2",
+                               "cat /etc/shadow", "useradd -m eve", "ls --color=auto", "su - bob", "whoami", "su -",
+                               "whoami", "hostname", "python3 -c 'import os; os.system(\"id -un\")'", "sudo ls"])
+        auto = {e["cmd"]: e["via"] for e in self.n.buscar({"tipo": "exec", "origem": "automatico"})}
+        self.assertEqual(auto["/usr/bin/locale-check C.UTF-8"], "login")
+        self.assertEqual(auto["tr '\\n' ' '"], "login")         # $( ... ) do .bashrc
+        self.assertTrue(auto["id -un"].startswith("python3 -c"))  # filho de um programa digitado
+        vias_bash = {e["via"] for e in self.n.buscar({"tipo": "exec", "texto": "-bash"})}
+        self.assertEqual(vias_bash, {"login", "su - bob", "su -"})
+        visiveis = self.n.buscar({"tipo": "exec", "so_digitados": "1"})
+        self.assertEqual(len(visiveis), len(dig))
+        s21 = [s for s in self.n.sessoes({}) if s["ses"] == 21][0]
+        self.assertEqual((s21["digitados"], s21["como_root"]), (11, 7))
+        # banco antigo: apaga a classificação e refaz
+        self.n.db.con().execute("UPDATE eventos SET origem=NULL, via=NULL")
+        self.n.reclassificar()
+        self.assertEqual([e["cmd"] for e in reversed(self.n.buscar({"tipo": "exec", "origem": "digitado"}))], dig)
+
+    def test_script_digitado_mostra_so_o_script(self):
+        base = {"tipo": "exec", "auid": 1000, "usuario": "vinicius", "ses": 5, "boot_id": "b", "tty": "pts0", "sucesso": True}
+        evs = [dict(base, ts=1.0, pid=100, ppid=1, argv=["-bash"], cmd="-bash"),
+               dict(base, ts=1.01, pid=101, ppid=100, argv=["dircolors", "-b"], cmd="dircolors -b"),
+               dict(base, ts=1.02, pid=102, ppid=100, argv=["/usr/bin/fortune"], cmd="/usr/bin/fortune"),  # .bashrc
+               dict(base, ts=9.0, pid=110, ppid=100, argv=["bash", "deploy.sh"], cmd="bash deploy.sh"),
+               dict(base, ts=9.1, pid=111, ppid=110, argv=["git", "pull"], cmd="git pull"),
+               dict(base, ts=9.2, pid=112, ppid=111, argv=["ssh", "git@x"], cmd="ssh git@x"),
+               dict(base, ts=9.25, pid=114, ppid=113, argv=["tr", "a", "b"], cmd="tr a b"),  # $( ... ) dentro do script
+               dict(base, ts=15.0, pid=141, ppid=140, argv=["make"], cmd="make"),  # "(cd x && make)" digitado
+               dict(base, ts=20.0, pid=120, ppid=100, argv=["sudo", "systemctl", "status", "nginx"], cmd="sudo systemctl status nginx"),
+               dict(base, ts=20.1, pid=122, ppid=121, argv=["systemctl", "status", "nginx"], cmd="systemctl status nginx"),  # sudo com use_pty
+               dict(base, ts=30.0, pid=130, ppid=1, tty=None, argv=["/bin/sh", "-c", "backup.sh"], cmd="/bin/sh -c backup.sh"),  # cron
+               dict(base, ts=31.0, pid=131, ppid=1, auid=4294967295, usuario="unset", tty=None, argv=["auditctl", "-s"], cmd="auditctl -s")]
+        self.enviar(lote(self.sp, evs))
+        o = {e["cmd"]: (e["origem"], e["via"]) for e in self.n.buscar({"tipo": "exec"})}
+        self.assertEqual(o["-bash"], ("automatico", "login"))
+        self.assertEqual(o["/usr/bin/fortune"], ("automatico", "login"))
+        self.assertEqual(o["bash deploy.sh"], ("digitado", None))
+        self.assertEqual(o["git pull"], ("automatico", "bash deploy.sh"))
+        self.assertEqual(o["ssh git@x"], ("automatico", "bash deploy.sh"))
+        self.assertEqual(o["tr a b"], ("automatico", "bash deploy.sh"))
+        self.assertEqual(o["make"], ("digitado", None))
+        self.assertEqual(o["sudo systemctl status nginx"], ("digitado", None))
+        self.assertEqual(o["systemctl status nginx"], ("digitado", None))
+        self.assertEqual(o["/bin/sh -c backup.sh"], ("automatico", None))
+        self.assertEqual(o["auditctl -s"], ("sistema", None))
+        self.assertEqual(self.n.resumo()["comandos_root_24h"], 0)  # ts antigos
+
+    def test_regras_esperadas_por_servidor(self):
+        h = lambda: self.n.db.um("SELECT * FROM hosts WHERE nome='srv1'")
+        p = lambda n_: {"boot_id": "b1", "coletor_idade": 1, "auditd": {"ativo": True, "enabled": 1, "regras": n_, "perdidos": 0}}
+        for _ in range(3):
+            self.n.receber_pulso(h(), p(27))
+        self.n.receber_pulso(h(), p(12))   # augenrules --load no meio: um pulso só
+        self.n.receber_pulso(h(), p(27))
+        self.assertNotIn("regras_abaixo_do_esperado", self.alertas())
+        self.n.receber_pulso(h(), p(20))
+        self.n.receber_pulso(h(), p(20))
+        self.assertIn("regras_abaixo_do_esperado", self.alertas())
+        self.n.definir_regras_esperadas("srv1", "auto")   # a mudança foi de propósito
+        self.assertEqual(h()["regras_esperadas"], 20)
+        self.n.receber_pulso(h(), p(20))
+        self.assertIn("regras_abaixo_do_esperado_ok", self.alertas())
+        self.assertEqual(self.n.hosts()[0]["regras_referencia"], 20)
+        self.n.definir_regras_esperadas("srv1", "nenhum")
+        self.assertIsNone(h()["regras_esperadas"])
+
+    def test_reconhecer_alertas(self):
+        for i in range(3):
+            self.n.alertar("media", "contas", "a%d" % i, host="srv1")
+        self.n.alertar("alta", "auditctl", "b", host="srv1")
+        ids = [a["id"] for a in self.n.alertas({"regra": "contas"})]
+        self.assertEqual(len(ids), 3)
+        with self.assertRaises(ce.Erro):
+            self.n.reconhecer("admin")          # sem dizer quais: recusa
+        r = self.n.reconhecer("admin", filtro={"regra": "contas", "host": "srv1"}, nota="manutenção")
+        self.assertEqual(r["alterados"], 3)
+        pend = self.n.alertas({"pendentes": "1"})
+        self.assertEqual([a["regra"] for a in pend], ["auditctl"])
+        a = self.n.alertas({"regra": "contas"})[0]
+        self.assertEqual((a["reconhecido_por"], a["nota"]), ("admin", "manutenção"))
+        self.n.reconhecer("admin", ids=[a["id"]], reabrir=True)
+        self.assertEqual(len(self.n.alertas({"pendentes": "1"})), 2)
+        self.assertEqual(len(self.n.alertas({"reconhecidos": "1"})), 2)
+
+    def test_banco_antigo_ganha_colunas_novas(self):
+        import sqlite3
+        caminho = os.path.join(self.d, "velho.db")
+        c = sqlite3.connect(caminho)
+        c.executescript(ce.ESQUEMA)
+        c.close()
+        b = ce.Banco(caminho)
+        cols = {r[1] for r in b.con().execute("PRAGMA table_info(eventos)")}
+        self.assertTrue({"origem", "via"} <= cols)
+        cols = {r[1] for r in b.con().execute("PRAGMA table_info(alertas)")}
+        self.assertTrue({"reconhecido_por", "reconhecido_em", "nota"} <= cols)
+
     def test_banco_adulterado_aparece_na_verificacao(self):
         self.enviar(lote(self.sp, [{"tipo": "exec", "ts": 1.0, "cmd": "cat /etc/shadow"}]))
         d = self.n.db.um("SELECT id, dados FROM eventos")
@@ -121,8 +221,10 @@ class TestIngestao(unittest.TestCase):
         bom = {"boot_id": "b1", "coletor_idade": 1, "auditd": {"ativo": True, "enabled": 1, "regras": 22, "perdidos": 0}}
         self.n.receber_pulso(h(), bom)
         self.n.receber_pulso(h(), dict(bom, auditd={"ativo": True, "enabled": 0, "regras": 0, "perdidos": 5}))
+        self.assertNotIn("sem_regras", self.alertas())   # um pulso só pode ser recarga de regras
+        self.n.receber_pulso(h(), dict(bom, auditd={"ativo": True, "enabled": 0, "regras": 0, "perdidos": 5}))
         regras = self.alertas()
-        for r in ("auditoria_desligada", "regras_removidas", "sem_regras", "eventos_perdidos"):
+        for r in ("auditoria_desligada", "sem_regras", "eventos_perdidos"):
             self.assertIn(r, regras)
         self.n.receber_pulso(h(), dict(bom, auditd={"ativo": False, "enabled": 0, "regras": 0, "perdidos": 5}))
         self.n.receber_pulso(h(), dict(bom, auditd={"ativo": False, "enabled": 0, "regras": 0, "perdidos": 5}))
@@ -146,6 +248,49 @@ class TestRegras(unittest.TestCase):
         self.assertIn("logs_auditoria", self.regras("rm -f /var/log/audit/audit.log"))
         self.assertIn("logs_auditoria", self.regras("shred -u /var/lib/auditoria-agente/spool.db"))
         self.assertEqual(self.regras("ls -la /tmp"), [])
+
+    def test_leitura_dos_logs_nao_alerta(self):
+        for cmd in ("cat /var/log/audit/audit.log", "less /var/log/audit/audit.log", "grep x /var/log/audit/audit.log",
+                    "cp /var/log/audit/audit.log /tmp/", "find /var/log/audit -name *.log", "sed -n 1,5p /var/log/audit/audit.log",
+                    "tail -f /var/log/audit/audit.log", "ausearch -k aud_exec"):
+            self.assertNotIn("logs_auditoria", self.regras(cmd), cmd)
+        for cmd in ("cp /tmp/x /var/log/audit/audit.log", "find /var/log/audit -delete", "sed -i d /var/log/audit/audit.log",
+                    "truncate -s0 /var/log/audit/audit.log", "dd if=/dev/zero of=/var/log/audit/audit.log", "tee /var/log/audit/x"):
+            self.assertIn("logs_auditoria", self.regras(cmd), cmd)
+
+    def test_consulta_de_conta_nao_alerta(self):
+        self.assertNotIn("contas", self.regras("chage -l vinicius"))
+        self.assertNotIn("contas", self.regras("passwd -S vinicius"))
+        self.assertNotIn("contas", self.regras("visudo -c"))
+        self.assertIn("contas", self.regras("chage -M 90 vinicius"))
+        self.assertIn("contas", self.regras("passwd bob"))
+        conta = {"tipo": "conta", "cmd": "USER_CHAUTHTOK vinicius", "auid": 1000, "usuario": "vinicius"}
+        self.assertEqual(ce.regras_evento(dict(conta, operacao="display aging info")), [])
+        self.assertEqual(ce.regras_evento(dict(conta, operacao="changing password"))[0][1], "contas")
+
+    def test_servicos_oneshot_nao_viram_auditd_parou(self):
+        ev = lambda u: {"tipo": "servico", "operacao": "SERVICE_STOP", "unidade": u, "auid": 4294967295, "usuario": "unset"}
+        for u in ("auditoria-healthcheck", "auditoria-backup.service", "auditoria-storage"):
+            self.assertEqual(ce.regras_evento(ev(u)), [], u)
+        self.assertIn("auditd_parou", [r[1] for r in ce.regras_evento(ev("auditd"))])
+        self.assertIn("auditd_parou", [r[1] for r in ce.regras_evento(ev("auditoria-agente-enviador.service"))])
+        self.assertEqual(self.regras("systemctl start auditoria-backup.service"), [])
+        self.assertIn("servico_auditoria", self.regras("systemctl restart auditoria-agente-enviador"))
+
+    def test_arquivo_lido_nao_alerta(self):
+        base = {"tipo": "arquivo", "chave": "aud_logs", "auid": 1000, "usuario": "vinicius",
+                "caminhos": [{"nome": "/var/log/audit/audit.log", "tipo": "NORMAL"}]}
+        self.assertEqual(ce.regras_evento(dict(base, acao="leu")), [])
+        self.assertEqual(ce.regras_evento(dict(base, acao="mudou data")), [])
+        r = ce.regras_evento(dict(base, acao="sobrescreveu"))
+        self.assertEqual(r[0][1], "arquivos_auditoria")
+        self.assertIn("sobrescreveu", r[0][2])
+
+    def test_programa_travado_nao_e_alta(self):
+        ev = {"tipo": "anomalia", "operacao": "ANOM_ABEND", "comm": "python3", "exe": "/usr/bin/python3", "auid": 1000}
+        self.assertEqual(ce.regras_evento(ev)[0][0], "info")
+        ev = dict(ev, comm="auditd", exe="/usr/sbin/auditd")
+        self.assertEqual(ce.regras_evento(ev)[0][0], "alta")
 
     def test_historico(self):
         ev = {"tipo": "teclas", "teclas": "ls\nunset HISTFILE\n", "usuario": "bob", "auid": 1001}
@@ -213,6 +358,35 @@ class TestHTTP(unittest.TestCase):
         req = urllib.request.Request(self.url + "/api/v1/resumo", headers={"Cookie": cookie})
         with urllib.request.urlopen(req) as r:
             self.assertIn("servidores", json.loads(r.read()))
+
+    def test_painel_reconhece_e_define_regras(self):
+        req = urllib.request.Request(self.url + "/api/v1/login", method="POST",
+                                     data=json.dumps({"usuario": "admin", "senha": "senha-de-teste-123"}).encode())
+        with urllib.request.urlopen(req) as r:
+            cookie = r.headers["Set-Cookie"].split(";")[0]
+
+        def post(caminho, corpo, painel=True):
+            h = {"Cookie": cookie, "Content-Type": "application/json"}
+            if painel:
+                h["X-Requested-With"] = "painel"
+            req = urllib.request.Request(self.url + caminho, method="POST", data=json.dumps(corpo).encode(), headers=h)
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())
+
+        with self.n.db.escrita:
+            for i in range(2):
+                self.n.alertar("media", "teste_painel", "x%d" % i, host="srv1")
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            post("/api/v1/alertas/reconhecer", {"filtro": {"regra": "teste_painel"}}, painel=False)
+        self.assertEqual(e.exception.code, 403)
+        r = post("/api/v1/alertas/reconhecer", {"filtro": {"regra": "teste_painel", "host": "srv1"}, "nota": "ok"})
+        self.assertEqual(r["alterados"], 2)
+        a = self.n.alertas({"regra": "teste_painel"})[0]
+        self.assertEqual(a["reconhecido_por"], "admin")
+        post("/api/v1/alertas/%d/reabrir" % a["id"], {})
+        self.assertEqual(len(self.n.alertas({"regra": "teste_painel", "pendentes": "1"})), 1)
+        r = post("/api/v1/hosts/srv1/regras-esperadas", {"valor": 27})
+        self.assertEqual(r["regras_esperadas"], 27)
 
 
 if __name__ == "__main__":

@@ -89,3 +89,8 @@ tr.reconhecido { opacity: .55; }
 .servidor h3 { margin: 0 0 10px; }
 .servidor .verificar { margin-top: 10px; }
 #verificacao .cartao { margin-bottom: 8px; }
+tr.auto, li.auto > code, li.auto > .como { opacity: .55; }
+.via { display: inline-block; margin-left: 8px; font-family: system-ui, sans-serif; font-size: 11px; color: var(--sutil); background: #eef1f5; padding: 0 6px; border-radius: 8px; }
+.visto { display: block; font-size: 11.5px; color: var(--sutil); }
+.acoes-lote { display: flex; gap: 12px; align-items: center; margin: -4px 0 10px; }
+.servidor .fixar-regras { margin-top: 10px; margin-left: 6px; }

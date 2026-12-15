@@ -1,0 +1,104 @@
+# Mudanças
+
+## v1.1.1
+
+Ajustes feitos depois de colocar o sistema em uso de verdade, onde apareceram muitos
+alertas falsos e comandos que ninguém digitou.
+
+### Comandos digitados x automáticos
+
+Antes, todo processo de uma sessão aparecia como comando do usuário: o que o `.bashrc`
+e o motd rodam no login, cada `date` e `grep` de dentro de um script, o `sh -c` do cron.
+
+Agora a central classifica cada comando quando ele chega:
+
+- **digitado**: o processo pai é o shell interativo da sessão (ou um `sudo`/`su`/`env`
+  que o próprio usuário digitou);
+- **automático**: rodou sozinho. Fica guardado de onde veio (`via`): `login` para o
+  `.bashrc`/motd, ou o comando digitado que o originou (ex.: `via /tmp/deploy.sh`);
+- **sistema**: sem login (serviços, timers, o próprio agente).
+
+O painel mostra só os digitados por padrão, com a opção "Mostrar comandos automáticos".
+A contagem de "comandos como root" usa só os digitados. Os alertas continuam valendo
+para todos os processos: um script que apaga log gera alerta do mesmo jeito.
+
+Conferido contra a amostra real dos testes: os comandos marcados como digitados são
+exatamente os que aparecem nas teclas gravadas pelo `pam_tty_audit`.
+
+Bancos antigos são migrados sozinhos (colunas novas) e os comandos já guardados são
+classificados em segundo plano quando a central sobe. Para refazer na mão:
+`auditoria_central.py reclassificar`.
+
+### Falsos alertas corrigidos
+
+| Antes | Causa | Agora |
+|---|---|---|
+| "auditd foi parado" a cada 5 min | os timers `auditoria-healthcheck` e `auditoria-backup` são `oneshot`: terminam e o systemd registra `SERVICE_STOP` com "audit" no nome | só alerta para `auditd`, `auditoria-agente-enviador` e `auditoria-central` (configurável com `servicos_criticos` no `central.conf`) |
+| `auditctl` e arquivos do agente aparecendo a cada 30 s como "(sistema)" | as regras `-w` não filtravam `auid`, e o agente roda `auditctl -s`/`-l` e grava o spool | regras com `-F auid!=unset`: só pessoas logadas entram |
+| "mexeu em arquivos da auditoria" ao **ler** o log | regras `-p wa` disparam até quando o arquivo só é aberto para escrita; e `cp`, `find`, `sed`, `vim` com o log no comando contavam como alteração | o agente diz o que aconteceu (`leu`, `sobrescreveu`, `acrescentou`, `criou`, `apagou`, `renomeou`, `mudou permissões`...) e só alteração alerta; `cp` só alerta se o destino for da auditoria, `find` só com `-delete`, `sed` só com `-i` |
+| "alterou contas" para `chage -l` e `passwd -S` | o comando era tratado como alteração e o PAM registra `USER_CHAUTHTOK` mesmo para consulta | consultas não alertam |
+| qualquer programa que travava virava alerta alto | `ANOM_ABEND` de qualquer processo | alto só se for o auditd ou o agente; o resto vira `info` |
+| "regras caíram" durante `augenrules --load` | um pulso no meio da recarga | só alerta se faltar regra em dois pulsos seguidos |
+
+### Regras esperadas por servidor
+
+Cada servidor pode ter sua quantidade de regras (arquitetura e regras locais mudam o
+número). Sem configuração, a central usa como referência a maior quantidade estável
+desde o boot. Para fixar:
+
+```bash
+auditoria_central.py regras-esperadas srv-web 27     # número
+auditoria_central.py regras-esperadas srv-web auto   # usa a quantidade atual
+auditoria_central.py regras-esperadas srv-web nenhum # volta para a referência automática
+```
+
+No painel, aba Servidores, botão "Usar N regras como esperado". O healthcheck também
+compara as regras carregadas com o `/etc/audit/audit.rules`.
+
+### Alertas
+
+- Filtros por período (última hora, 24 h, 7 dias ou datas), tipo de alerta, usuário,
+  texto e situação (não reconhecidos, já reconhecidos, todos).
+- Reconhecer um, "Parecidos" (todos os pendentes do mesmo tipo no mesmo servidor) ou
+  todos da lista, com observação opcional. Fica registrado quem reconheceu e quando.
+- Reabrir um alerta reconhecido.
+- Linha de comando: `alertas --regra --ate --pendentes --usuario --texto` e
+  `reconhecer [IDS] [--regra --host ...] [--nota] [--reabrir]`.
+
+### Testes
+
+De 31 para 43 testes: classificação digitado/automático (amostra real, scripts,
+`sudo` com `use_pty`, subshells, cron, sistema), leitura x alteração de arquivos,
+serviços oneshot, consultas de conta, programa travado, regras esperadas com recarga,
+reconhecimento em lote pelo painel e migração de banco antigo.
+
+### Como atualizar
+
+Nos servidores monitorados (agente e regras):
+
+```bash
+install -m 755 agente/auditoria_agente.py /opt/auditoria-agente/auditoria_agente.py
+install -m 640 agente/regras/99-auditoria.rules /etc/audit/rules.d/99-auditoria.rules
+augenrules --load        # se as regras estiverem travadas com -e 2, só vale depois de reiniciar
+```
+
+O coletor só carrega o código novo quando o auditd o reinicia, e o enviador quando o
+serviço reinicia:
+
+```bash
+service auditd restart                       # no RHEL o systemctl recusa; o "service" funciona
+systemctl restart auditoria-agente-enviador
+```
+
+Isso gera um alerta médio "reiniciou um serviço da auditoria", que é o esperado.
+
+Na central:
+
+```bash
+install -m 755 central/auditoria_central.py /opt/auditoria-central/auditoria_central.py
+cp central/web/* /opt/auditoria-central/web/
+systemctl restart auditoria-central
+```
+
+Na primeira subida a central acrescenta as colunas novas ao banco e classifica os
+comandos antigos em segundo plano. Faça o backup antes (`auditoria-backup`).

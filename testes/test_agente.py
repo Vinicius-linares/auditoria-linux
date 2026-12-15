@@ -43,6 +43,21 @@ class TestFormato(unittest.TestCase):
         self.assertEqual(ag.juntar_argv(["echo", "a b", "x"]), "echo 'a b' x")
 
 
+class TestAcaoArquivo(unittest.TestCase):
+    """Uma regra -w ... -p wa dispara até quando o arquivo só é aberto para escrita: a ação diz o que houve."""
+
+    def test_acoes(self):
+        self.assertEqual(ag.acao_arquivo("openat", ["ffffff9c", "7f", "241", "1b6"], ["NORMAL"]), "sobrescreveu")  # O_WRONLY|O_CREAT|O_TRUNC
+        self.assertEqual(ag.acao_arquivo("openat", ["ffffff9c", "7f", "441", "1b6"], ["NORMAL"]), "acrescentou")   # O_APPEND
+        self.assertEqual(ag.acao_arquivo("openat", ["ffffff9c", "7f", "2", "0"], ["NORMAL"]), "abriu para escrita")
+        self.assertEqual(ag.acao_arquivo("openat", ["ffffff9c", "7f", "0", "0"], ["NORMAL"]), "leu")
+        self.assertEqual(ag.acao_arquivo("openat", ["ffffff9c", "7f", "241", "1b6"], ["PARENT", "CREATE"]), "criou")
+        self.assertEqual(ag.acao_arquivo("unlinkat", [], ["PARENT", "DELETE"]), "apagou")
+        self.assertEqual(ag.acao_arquivo("renameat2", [], ["PARENT", "PARENT", "DELETE", "CREATE"]), "renomeou")
+        self.assertEqual(ag.acao_arquivo("fchmodat", [], ["NORMAL"]), "mudou permissões")
+        self.assertEqual(ag.acao_arquivo("utimensat", [], ["NORMAL"]), "mudou data")
+
+
 class TestAmostraReal(unittest.TestCase):
     """A amostra foi gravada de verdade: SSH do vinicius e do bob, sudo -i, su - bob, su -."""
 
