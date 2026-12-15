@@ -1217,7 +1217,7 @@ def main():
         s.add_argument("--" + o)
     se = sub.add_parser("sessao")
     se.add_argument("host")
-    se.add_argument("ses")
+    se.add_argument("ses", type=int, help="número da sessão (coluna ses do comando sessoes)")
     se.add_argument("--boot")
     se.add_argument("--teclas", action="store_true", help="mostra só o que foi digitado")
     al = sub.add_parser("alertas")
