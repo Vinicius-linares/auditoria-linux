@@ -4,7 +4,46 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const estado = { resumo: null, ultimoIdAtividade: null, sessao: null, visao: "digitados", visaoAt: "digitados", linhasAt: [],
-  novosEmCima: lerOrdem() };
+  novosEmCima: lerOrdem(), aba: "atividade" };
+
+// Ícones em traço (24x24), desenhados aqui para não depender de nada de fora.
+const ICONES = {
+  escudo: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.6-7.5 10-4.3-1.4-7.5-5.4-7.5-10V6L12 3z"/><path d="M9 12l2 2 4-4"/>',
+  atividade: '<polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/>',
+  pessoas: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.3-5.6 6.5-5.6s5.7 2 6.5 5.6"/><path d="M16 4.6a3.5 3.5 0 010 6.8"/><path d="M18.2 14.8c1.8.8 2.9 2.5 3.3 5.2"/>',
+  sino: '<path d="M6 16v-5a6 6 0 0112 0v5l1.5 2h-15L6 16z"/><path d="M10 21h4"/>',
+  servidor: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><line x1="7" y1="7.5" x2="7.01" y2="7.5"/><line x1="7" y1="16.5" x2="7.01" y2="16.5"/>',
+  sair: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><polyline points="10 8 6 12 10 16"/><line x1="6" y1="12" x2="16" y2="12"/>',
+  recarregar: '<path d="M20 12a8 8 0 11-2.4-5.7"/><polyline points="20 4 20 9 15 9"/>',
+  lupa: '<circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>',
+  terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10 12 7 15"/><line x1="12" y1="15" x2="17" y2="15"/>',
+  engrenagem: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.6 1.6 0 00-2.7 1.1V21a2 2 0 11-4 0v-.1a1.6 1.6 0 00-2.6-1.2l-.1.1a2 2 0 11-2.8-2.8l.1-.1A1.6 1.6 0 003 14.2H3a2 2 0 110-4h.1a1.6 1.6 0 001.2-2.6l-.1-.1a2 2 0 112.8-2.8l.1.1A1.6 1.6 0 009.8 4V3a2 2 0 114 0v.1a1.6 1.6 0 002.6 1.2l.1-.1a2 2 0 112.8 2.8l-.1.1a1.6 1.6 0 001.1 2.7H21a2 2 0 110 4h-.1a1.6 1.6 0 00-1.5 1.2z"/>',
+  lista: '<line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><line x1="4.5" y1="6" x2="4.51" y2="6"/><line x1="4.5" y1="12" x2="4.51" y2="12"/><line x1="4.5" y1="18" x2="4.51" y2="18"/>',
+  cadeado: '<rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 018 0v3"/>',
+  voltar: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="11 6 5 12 11 18"/>',
+  baixar: '<path d="M12 4v11"/><polyline points="7 10 12 15 17 10"/><path d="M4 19h16"/>',
+  coroa: '<path d="M4 17l-1-9 5 4 4-7 4 7 5-4-1 9H4z"/><line x1="4" y1="20" x2="20" y2="20"/>',
+  aviso: '<path d="M12 3.5l9.5 17h-19L12 3.5z"/><line x1="12" y1="10" x2="12" y2="14"/><line x1="12" y1="17.3" x2="12.01" y2="17.3"/>',
+  ok: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 10"/>',
+};
+function ic(nome) {
+  return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONES[nome] || ""}</svg>`;
+}
+function preencherIcones(raiz = document) {
+  for (const i of $$("i[data-ic]", raiz)) if (!i.firstChild) i.innerHTML = ic(i.dataset.ic);
+}
+function marcarAtualizado() {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  $("#atualizado-em").textContent = `Atualizado às ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const TITULOS = {
+  atividade: ["Atividade", "O que aconteceu nos servidores, com o que foi digitado separado do que rodou sozinho."],
+  sessoes: ["Sessões", "Cada login num servidor, com quanto foi feito como root e quantos alertas houve."],
+  sessao: ["Investigação de sessão", "Tudo o que aconteceu num login, do começo ao fim."],
+  alertas: ["Alertas", "Tentativas de mexer na auditoria, contas, elevação para root e servidores sem contato."],
+  servidores: ["Servidores", "Saúde dos agentes e da cadeia de eventos de cada servidor."],
+};
 
 // Ordem das linhas no terminal: mais novos em cima (padrão) ou na ordem em que foram digitados.
 function lerOrdem() { try { return localStorage.getItem("auditoria.ordem") !== "terminal"; } catch (_) { return true; } }
@@ -94,11 +133,16 @@ function rotuloTipo(e) {
 async function carregarResumo() {
   const r = await api("/api/v1/resumo");
   estado.resumo = r;
+  const num = n => Number(n || 0).toLocaleString("pt-BR");
+  const kpi = (icone, cor, valor, rotulo) =>
+    `<span class="kpi-icone ${cor}">${ic(icone)}</span><div><b>${num(valor)}</b><span class="rotulo">${rotulo}</span></div>`;
   $("#resumo").innerHTML = `
-    <div><b>${r.hosts}</b><span>servidores</span></div>
-    <div><b>${r.eventos_24h}</b><span>eventos nas últimas 24 h</span></div>
-    <div><b>${r.comandos_root_24h}</b><span>comandos como root (24 h)</span></div>
-    <div class="${r.alertas_pendentes ? "alerta" : ""}"><b>${r.alertas_pendentes}</b><span>alertas graves pendentes</span></div>`;
+    <div class="kpi">${kpi("servidor", "c-azul", r.hosts, "servidores")}</div>
+    <div class="kpi">${kpi("atividade", "c-roxo", r.eventos_24h, "eventos nas últimas 24 h")}</div>
+    <div class="kpi">${kpi("coroa", "c-laranja", r.comandos_root_24h, "comandos como root (24 h)")}</div>
+    <button type="button" class="kpi ${r.alertas_pendentes ? "alerta" : ""}" data-ir="alertas" title="Ver alertas">
+      ${kpi(r.alertas_pendentes ? "aviso" : "ok", r.alertas_pendentes ? "c-vermelho" : "c-verde", r.alertas_pendentes, "alertas graves pendentes")}</button>`;
+  marcarAtualizado();
   const n = $("#n-alertas");
   n.textContent = r.alertas_pendentes;
   n.classList.toggle("oculto", !r.alertas_pendentes);
@@ -250,7 +294,7 @@ async function abrirSessao(host, ses, boot) {
 function linkExportar(s, formato, texto) {
   const q = new URLSearchParams({ host: s.host, ses: s.ses, boot: s.boot_id || "", formato });
   return `<a class="${formato === "html" ? "botao" : "discreto"}" href="/api/v1/sessao/exportar?${q}" download
-    title="${formato === "html" ? "Comandos, teclas, alertas, linha do tempo e conferência de integridade" : "Eventos originais com a cadeia de hashes"}">${esc(texto)}</a>`;
+    title="${formato === "html" ? "Comandos, teclas, alertas, linha do tempo e conferência de integridade" : "Eventos originais com a cadeia de hashes"}">${ic("baixar")}${esc(texto)}</a>`;
 }
 
 function desenharSessao() {
@@ -332,6 +376,7 @@ function arvore(execs) {
 }
 
 // ---------------- alertas ----------------
+const SEVERIDADES = { alta: "Alta", media: "Média", info: "Info" };
 const NOMES_REGRA = {
   auditctl: "Mexeu nas regras (auditctl)", servico_auditoria: "Parou/reiniciou serviço da auditoria",
   matar_auditoria: "Tentou matar a auditoria", logs_auditoria: "Alterou logs da auditoria (comando)",
@@ -362,7 +407,7 @@ async function buscarAlertas() {
   bl.classList.toggle("oculto", !pend.length);
   bl.textContent = `Reconhecer os ${pend.length} desta lista`;
   $("#t-alertas").innerHTML = linhas.map(a => `<tr class="${a.reconhecido ? "reconhecido" : ""}">
-      <td class="nowrap">${quando(a.ts)}</td><td><span class="sev sev-${esc(a.severidade)}">${esc(a.severidade)}</span></td>
+      <td class="nowrap">${quando(a.ts)}</td><td><span class="sev sev-${esc(a.severidade)}">${esc(SEVERIDADES[a.severidade] || a.severidade)}</span></td>
       <td class="nowrap">${esc(a.host || "")}</td><td>${esc(a.usuario === "unset" ? "(sistema)" : (a.usuario || ""))}</td>
       <td>${esc(a.titulo)} ${a.ses != null && a.ses !== 4294967295 ? `<a href="#" class="link-sessao" data-host="${esc(a.host)}" data-ses="${a.ses}" data-boot="${esc(a.boot_id || "")}">ver sessão</a>` : ""}
         ${a.reconhecido ? `<span class="visto">visto${a.reconhecido_por ? " por " + esc(a.reconhecido_por) : ""}${a.reconhecido_em ? " em " + quando(a.reconhecido_em) : ""}${a.nota ? " · " + esc(a.nota) : ""}</span>` : ""}</td>
@@ -391,7 +436,8 @@ async function carregarServidores() {
     const a = (h.ultimo_pulso || {}).auditd || {};
     const ok = !h.condicoes.length;
     return `<div class="cartao servidor ${ok ? "" : "problema"}">
-      <h3>${esc(h.nome)}</h3>
+      <div class="servidor-cab"><h3>${ic("servidor")}${esc(h.nome)}</h3>
+        <span class="estado ${ok ? "ok" : "mal"}">${ok ? "Saudável" : "Precisa de atenção"}</span></div>
       <div class="fatos">
         <div><span>Último contato</span>${haQuanto(h.sem_contato_s)}</div>
         <div><span>auditd</span>${a.ativo ? "rodando" : "<b class='ruim'>parado</b>"}</div>
@@ -400,15 +446,17 @@ async function carregarServidores() {
         <div><span>Eventos guardados</span>${h.eventos}</div>
         <div><span>Último seq</span>${h.ultimo_seq}</div>
       </div>
-      ${h.condicoes.map(c => `<span class="sev sev-alta">${esc(c.replaceAll("_", " "))}</span>`).join(" ")}
-      <button class="discreto verificar" data-host="${esc(h.nome)}">Verificar integridade</button>
-      ${a.regras != null && a.regras !== h.regras_esperadas ? `<button class="discreto fixar-regras" data-host="${esc(h.nome)}" data-n="${a.regras}" title="Alerta quando o servidor ficar com menos regras que isso">Usar ${a.regras} regras como esperado</button>` : ""}
+      ${h.condicoes.length ? `<div class="condicoes">${h.condicoes.map(c => `<span class="sev sev-alta">${esc(c.replaceAll("_", " "))}</span>`).join("")}</div>` : ""}
+      <div class="servidor-acoes">
+        <button class="secundario verificar" data-host="${esc(h.nome)}">${ic("cadeado")}Verificar integridade</button>
+        ${a.regras != null && a.regras !== h.regras_esperadas ? `<button class="discreto fixar-regras" data-host="${esc(h.nome)}" data-n="${a.regras}" title="Alerta quando o servidor ficar com menos regras que isso">Usar ${a.regras} regras como esperado</button>` : ""}
+      </div>
     </div>`;
-  }).join("") || `<p class="vazio">Nenhum servidor cadastrado. Use <code>auditoria_central.py host-adicionar NOME</code>.</p>`;
+  }).join("") || `<p class="vazio cartao">Nenhum servidor cadastrado. Use <code>auditoria_central.py host-adicionar NOME</code>.</p>`;
 }
 
 async function verificar(host) {
-  $("#verificacao").innerHTML = "<p>Verificando…</p>";
+  $("#verificacao").innerHTML = `<div class="cartao carregando"></div>`;
   const r = await api("/api/v1/verificar?" + new URLSearchParams({ host }));
   $("#verificacao").innerHTML = r.map(v => `<div class="cartao ${v.integro ? "" : "problema"}">
       <b>${esc(v.host)}</b> · época ${esc(v.epoca)} · ${v.eventos} eventos ·
@@ -418,23 +466,48 @@ async function verificar(host) {
 
 // ---------------- navegação ----------------
 function trocarAba(nome) {
+  estado.aba = nome;
   for (const s of $$(".aba")) s.classList.add("oculto");
   $(`#aba-${nome}`).classList.remove("oculto");
-  for (const b of $$("nav button")) b.classList.toggle("ativa", b.dataset.aba === nome);
+  const menu = nome === "sessao" ? "sessoes" : nome;      // a sessão aberta fica dentro de "Sessões"
+  for (const b of $$("nav button")) b.classList.toggle("ativa", b.dataset.aba === menu);
+  const [t, sub] = TITULOS[nome] || [nome, ""];
+  $("#titulo-pagina").textContent = t;
+  $("#sub-pagina").textContent = sub;
+  document.title = `${t} · Auditoria Linux`;
+  window.scrollTo(0, 0);
+}
+
+const BUSCAS = { atividade: () => buscarAtividade(), sessoes: () => buscarSessoes(), alertas: () => buscarAlertas(), servidores: () => carregarServidores() };
+async function recarregar() {
+  const b = $("#atualizar");
+  b.disabled = true;
+  try {
+    const s = estado.sessao;
+    await Promise.all([carregarResumo(),
+      estado.aba === "sessao" && s ? abrirSessao(s.host, s.ses, s.boot_id) : (BUSCAS[estado.aba] || (() => null))()]);
+  } finally { b.disabled = false; }
 }
 
 async function iniciar() {
+  let eu;
   try {
-    await api("/api/v1/eu");
+    eu = await api("/api/v1/eu");
   } catch (e) { return; }
+  const nome = (eu && eu.usuario) || "admin";
+  $("#nome-usuario").textContent = nome;
+  $("#avatar").textContent = nome.slice(0, 1);
   $("#tela-login").classList.add("oculto");
   $("#app").classList.remove("oculto");
+  trocarAba("atividade");
   await carregarResumo();
   trocarVisaoAtividade(estado.visaoAt);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  preencherIcones();
   $("#form-login").addEventListener("submit", entrar);
+  $("#atualizar").addEventListener("click", recarregar);
   $("#sair").addEventListener("click", async () => { await api("/api/v1/logout", { method: "POST" }); mostrarLogin(); });
   for (const b of $$("nav button")) b.addEventListener("click", () => {
     trocarAba(b.dataset.aba);
@@ -460,6 +533,8 @@ document.addEventListener("DOMContentLoaded", () => {
     desenharSessao();
   });
   document.body.addEventListener("click", async e => {
+    const ir = e.target.closest("[data-ir]");
+    if (ir) { $(`nav [data-aba="${ir.dataset.ir}"]`).click(); return; }
     if (e.target.closest(".ordem-btn")) {
       estado.novosEmCima = !estado.novosEmCima;
       try { localStorage.setItem("auditoria.ordem", estado.novosEmCima ? "novos" : "terminal"); } catch (_) {}

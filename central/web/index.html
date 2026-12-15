@@ -4,150 +4,191 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Auditoria Linux</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 </head>
 <body>
 <div id="tela-login" class="oculto">
-  <form id="form-login" class="cartao login">
-    <h1>Auditoria Linux</h1>
-    <p class="sutil">Entre para investigar a atividade dos servidores.</p>
-    <label>Usuário <input name="usuario" autocomplete="username" value="admin" required></label>
-    <label>Senha <input name="senha" type="password" autocomplete="current-password" required></label>
-    <button type="submit">Entrar</button>
-    <p id="erro-login" class="erro"></p>
-  </form>
+  <div class="login-marca">
+    <div class="logo"><i data-ic="escudo"></i><span>Auditoria Linux</span></div>
+    <h2>Quem fez o quê, em qual servidor, e quando.</h2>
+    <ul>
+      <li><i data-ic="terminal"></i> Comandos digitados por cada pessoa, inclusive depois de virar root</li>
+      <li><i data-ic="sino"></i> Alertas quando alguém tenta mexer na própria auditoria</li>
+      <li><i data-ic="cadeado"></i> Eventos encadeados por hash: adulteração aparece</li>
+    </ul>
+  </div>
+  <div class="login-lado">
+    <form id="form-login" class="login">
+      <h1>Entrar</h1>
+      <p class="sutil">Acesse o painel para investigar a atividade dos servidores.</p>
+      <label>Usuário <input name="usuario" autocomplete="username" value="admin" required></label>
+      <label>Senha <input name="senha" type="password" autocomplete="current-password" required autofocus></label>
+      <button type="submit" class="primario largo">Entrar</button>
+      <p id="erro-login" class="erro"></p>
+    </form>
+  </div>
 </div>
 
 <div id="app" class="oculto">
-  <header>
-    <div class="marca">Auditoria Linux</div>
+  <aside class="lateral">
+    <div class="logo"><i data-ic="escudo"></i><span>Auditoria Linux</span></div>
     <nav>
-      <button data-aba="atividade" class="ativa">Atividade</button>
-      <button data-aba="sessoes">Sessões</button>
-      <button data-aba="alertas">Alertas <span id="n-alertas" class="contador oculto"></span></button>
-      <button data-aba="servidores">Servidores</button>
+      <span class="nav-titulo">Investigação</span>
+      <button data-aba="atividade" class="ativa"><i data-ic="atividade"></i><span>Atividade</span></button>
+      <button data-aba="sessoes"><i data-ic="pessoas"></i><span>Sessões</span></button>
+      <button data-aba="alertas"><i data-ic="sino"></i><span>Alertas</span><span id="n-alertas" class="contador oculto"></span></button>
+      <span class="nav-titulo">Infraestrutura</span>
+      <button data-aba="servidores"><i data-ic="servidor"></i><span>Servidores</span></button>
     </nav>
-    <button id="sair" class="discreto">Sair</button>
-  </header>
+    <div class="lateral-pe">
+      <span class="avatar" id="avatar">A</span>
+      <div class="quem"><b id="nome-usuario">admin</b><span>Painel da central</span></div>
+      <button id="sair" class="icone" title="Sair" aria-label="Sair"><i data-ic="sair"></i></button>
+    </div>
+  </aside>
 
-  <section id="resumo" class="resumo"></section>
-
-  <main>
-    <section id="aba-atividade" class="aba">
-      <div class="visoes" id="visoes-atividade">
-        <button data-visao-at="digitados" class="ativa">Comandos digitados</button>
-        <button data-visao-at="sistema">Sistema e automáticos</button>
-        <button data-visao-at="eventos">Outros eventos</button>
+  <div class="conteudo">
+    <header class="topo">
+      <div>
+        <h1 id="titulo-pagina">Atividade</h1>
+        <p id="sub-pagina" class="sutil"></p>
       </div>
-      <p class="explica" id="explica-atividade"></p>
-      <form id="f-atividade" class="filtros">
-        <label>Servidor <select name="host" class="sel-host"></select></label>
-        <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
-        <label class="so-eventos oculto">Tipo
-          <select name="tipo">
-            <option value="sudo,privilegio,privilegio_fim,autenticacao,login,sessao_inicio,sessao_fim,teclas,arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Tudo</option>
-            <option value="sudo,privilegio,privilegio_fim,autenticacao">sudo / su</option>
-            <option value="login,sessao_inicio,sessao_fim">Logins</option>
-            <option value="teclas">Teclas gravadas (TTY)</option>
-            <option value="arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Arquivos e sistema</option>
-          </select>
-        </label>
-        <label>Desde <input name="desde" type="datetime-local"></label>
-        <label>Até <input name="ate" type="datetime-local"></label>
-        <label class="largo">Texto <input name="texto" placeholder="ex.: shadow, rm -rf, /etc/"></label>
-        <label class="check"><input name="como_root" type="checkbox" value="1"> Só o que rodou como root</label>
-        <label class="check" title="rm -rf, chmod 777, userdel, firewall, dd, mkfs, curl | sh..."><input name="so_perigosos" type="checkbox" value="1"> Só comandos perigosos</label>
-        <button type="submit">Buscar</button>
-      </form>
-      <div id="r-digitados"></div>
-      <table class="dados oculto" id="tab-sistema">
-        <thead><tr><th>Quando</th><th>Servidor</th><th>Origem</th><th>Usuário</th><th>Como</th><th>Comando</th><th>Sessão</th></tr></thead>
-        <tbody id="t-sistema"></tbody>
-      </table>
-      <table class="dados oculto" id="tab-eventos">
-        <thead><tr><th>Quando</th><th>Servidor</th><th>Usuário</th><th>Como</th><th>Tipo</th><th>Detalhe</th><th>Sessão</th></tr></thead>
-        <tbody id="t-atividade"></tbody>
-      </table>
-      <button id="mais-atividade" class="discreto oculto">Carregar mais</button>
-    </section>
-
-    <section id="aba-sessoes" class="aba oculto">
-      <form id="f-sessoes" class="filtros">
-        <label>Servidor <select name="host" class="sel-host"></select></label>
-        <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
-        <label>Desde <input name="desde" type="datetime-local"></label>
-        <label>Até <input name="ate" type="datetime-local"></label>
-        <button type="submit">Buscar</button>
-      </form>
-      <table class="dados">
-        <thead><tr><th>Início</th><th>Fim</th><th>Servidor</th><th>Sessão</th><th>Usuário</th><th>Origem</th><th title="digitados / todos os processos">Comandos digitados</th><th>Digitados como root</th><th>sudo/su</th><th>Alertas</th></tr></thead>
-        <tbody id="t-sessoes"></tbody>
-      </table>
-    </section>
-
-    <section id="aba-sessao" class="aba oculto">
-      <button id="voltar" class="discreto">← Voltar</button>
-      <div id="sessao-cab" class="cartao"></div>
-      <div id="sessao-alertas"></div>
-      <div class="sub-abas">
-        <button data-visao="digitados" class="ativa">Comandos digitados</button>
-        <button data-visao="teclas">Teclas gravadas</button>
-        <button data-visao="sistema">Sistema e automáticos</button>
-        <button data-visao="linha">Linha do tempo completa</button>
-        <button data-visao="arvore">Árvore de processos</button>
+      <div class="topo-acoes">
+        <span class="atualizado"><span class="ponto"></span><span id="atualizado-em">Atualizado agora</span></span>
+        <button id="atualizar" class="secundario"><i data-ic="recarregar"></i>Atualizar</button>
       </div>
-      <div id="sessao-corpo"></div>
-    </section>
+    </header>
 
-    <section id="aba-alertas" class="aba oculto">
-      <form id="f-alertas" class="filtros">
-        <label>Severidade
-          <select name="severidade">
-            <option value="alta,media">Alta e média</option>
-            <option value="alta">Só alta</option>
-            <option value="">Todas</option>
-          </select>
-        </label>
-        <label>Período
-          <select name="periodo" id="al-periodo">
-            <option value="">Tudo</option>
-            <option value="3600">Última hora</option>
-            <option value="86400">Últimas 24 h</option>
-            <option value="604800">Últimos 7 dias</option>
-            <option value="custom">Escolher datas…</option>
-          </select>
-        </label>
-        <label class="al-datas oculto">Desde <input name="desde" type="datetime-local"></label>
-        <label class="al-datas oculto">Até <input name="ate" type="datetime-local"></label>
-        <label>Servidor <select name="host" class="sel-host"></select></label>
-        <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
-        <label>Tipo de alerta <select name="regra" id="sel-regra"></select></label>
-        <label class="largo">Texto <input name="texto" placeholder="ex.: audit.log, chage"></label>
-        <label>Situação
-          <select name="situacao">
-            <option value="pendentes">Não reconhecidos</option>
-            <option value="reconhecidos">Já reconhecidos</option>
-            <option value="">Todos</option>
-          </select>
-        </label>
-        <button type="submit">Atualizar</button>
-      </form>
-      <div class="acoes-lote">
-        <span id="al-total" class="sutil"></span>
-        <button id="reconhecer-lista" class="discreto oculto">Reconhecer todos desta lista</button>
-      </div>
-      <table class="dados">
-        <thead><tr><th>Quando</th><th>Severidade</th><th>Servidor</th><th>Usuário</th><th>O que houve</th><th>Ações</th></tr></thead>
-        <tbody id="t-alertas"></tbody>
-      </table>
-    </section>
+    <section id="resumo" class="resumo"></section>
 
-    <section id="aba-servidores" class="aba oculto">
-      <div id="lista-servidores" class="grade"></div>
-      <div id="verificacao"></div>
-    </section>
-  </main>
+    <main>
+      <section id="aba-atividade" class="aba">
+        <div class="visoes" id="visoes-atividade">
+          <button data-visao-at="digitados" class="ativa"><i data-ic="terminal"></i>Comandos digitados</button>
+          <button data-visao-at="sistema"><i data-ic="engrenagem"></i>Sistema e automáticos</button>
+          <button data-visao-at="eventos"><i data-ic="lista"></i>Outros eventos</button>
+        </div>
+        <p class="explica" id="explica-atividade"></p>
+        <form id="f-atividade" class="filtros">
+          <label>Servidor <select name="host" class="sel-host"></select></label>
+          <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
+          <label class="so-eventos oculto">Tipo
+            <select name="tipo">
+              <option value="sudo,privilegio,privilegio_fim,autenticacao,login,sessao_inicio,sessao_fim,teclas,arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Tudo</option>
+              <option value="sudo,privilegio,privilegio_fim,autenticacao">sudo / su</option>
+              <option value="login,sessao_inicio,sessao_fim">Logins</option>
+              <option value="teclas">Teclas gravadas (TTY)</option>
+              <option value="arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Arquivos e sistema</option>
+            </select>
+          </label>
+          <label>Desde <input name="desde" type="datetime-local"></label>
+          <label>Até <input name="ate" type="datetime-local"></label>
+          <label class="largo">Texto <span class="campo-busca"><i data-ic="lupa"></i><input name="texto" placeholder="ex.: shadow, rm -rf, /etc/"></span></label>
+          <div class="checks">
+            <label class="check"><input name="como_root" type="checkbox" value="1"> Só o que rodou como root</label>
+            <label class="check" title="rm -rf, chmod 777, userdel, firewall, dd, mkfs, curl | sh..."><input name="so_perigosos" type="checkbox" value="1"> Só comandos perigosos</label>
+          </div>
+          <button type="submit" class="primario"><i data-ic="lupa"></i>Buscar</button>
+        </form>
+        <div id="r-digitados"></div>
+        <div class="tabela oculto" id="tab-sistema">
+          <table class="dados">
+            <thead><tr><th>Quando</th><th>Servidor</th><th>Origem</th><th>Usuário</th><th>Como</th><th>Comando</th><th>Sessão</th></tr></thead>
+            <tbody id="t-sistema"></tbody>
+          </table>
+        </div>
+        <div class="tabela oculto" id="tab-eventos">
+          <table class="dados">
+            <thead><tr><th>Quando</th><th>Servidor</th><th>Usuário</th><th>Como</th><th>Tipo</th><th>Detalhe</th><th>Sessão</th></tr></thead>
+            <tbody id="t-atividade"></tbody>
+          </table>
+        </div>
+        <button id="mais-atividade" class="secundario centro oculto">Carregar mais</button>
+      </section>
+
+      <section id="aba-sessoes" class="aba oculto">
+        <form id="f-sessoes" class="filtros">
+          <label>Servidor <select name="host" class="sel-host"></select></label>
+          <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
+          <label>Desde <input name="desde" type="datetime-local"></label>
+          <label>Até <input name="ate" type="datetime-local"></label>
+          <button type="submit" class="primario"><i data-ic="lupa"></i>Buscar</button>
+        </form>
+        <div class="tabela">
+          <table class="dados">
+            <thead><tr><th>Início</th><th>Fim</th><th>Servidor</th><th>Sessão</th><th>Usuário</th><th>Origem</th><th title="digitados / todos os processos">Digitados</th><th>Como root</th><th>sudo/su</th><th>Alertas</th></tr></thead>
+            <tbody id="t-sessoes"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="aba-sessao" class="aba oculto">
+        <button id="voltar" class="voltar"><i data-ic="voltar"></i>Sessões</button>
+        <div id="sessao-cab" class="cartao"></div>
+        <div id="sessao-alertas"></div>
+        <div class="sub-abas">
+          <button data-visao="digitados" class="ativa">Comandos digitados</button>
+          <button data-visao="teclas">Teclas gravadas</button>
+          <button data-visao="sistema">Sistema e automáticos</button>
+          <button data-visao="linha">Linha do tempo completa</button>
+          <button data-visao="arvore">Árvore de processos</button>
+        </div>
+        <div id="sessao-corpo"></div>
+      </section>
+
+      <section id="aba-alertas" class="aba oculto">
+        <form id="f-alertas" class="filtros">
+          <label>Severidade
+            <select name="severidade">
+              <option value="alta,media">Alta e média</option>
+              <option value="alta">Só alta</option>
+              <option value="">Todas</option>
+            </select>
+          </label>
+          <label>Período
+            <select name="periodo" id="al-periodo">
+              <option value="">Tudo</option>
+              <option value="3600">Última hora</option>
+              <option value="86400">Últimas 24 h</option>
+              <option value="604800">Últimos 7 dias</option>
+              <option value="custom">Escolher datas…</option>
+            </select>
+          </label>
+          <label class="al-datas oculto">Desde <input name="desde" type="datetime-local"></label>
+          <label class="al-datas oculto">Até <input name="ate" type="datetime-local"></label>
+          <label>Servidor <select name="host" class="sel-host"></select></label>
+          <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
+          <label>Tipo de alerta <select name="regra" id="sel-regra"></select></label>
+          <label class="largo">Texto <span class="campo-busca"><i data-ic="lupa"></i><input name="texto" placeholder="ex.: audit.log, chage"></span></label>
+          <label>Situação
+            <select name="situacao">
+              <option value="pendentes">Não reconhecidos</option>
+              <option value="reconhecidos">Já reconhecidos</option>
+              <option value="">Todos</option>
+            </select>
+          </label>
+          <button type="submit" class="primario"><i data-ic="lupa"></i>Filtrar</button>
+        </form>
+        <div class="acoes-lote">
+          <span id="al-total" class="sutil"></span>
+          <button id="reconhecer-lista" class="secundario oculto">Reconhecer todos desta lista</button>
+        </div>
+        <div class="tabela">
+          <table class="dados">
+            <thead><tr><th>Quando</th><th>Severidade</th><th>Servidor</th><th>Usuário</th><th>O que houve</th><th>Ações</th></tr></thead>
+            <tbody id="t-alertas"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="aba-servidores" class="aba oculto">
+        <div id="lista-servidores" class="grade"></div>
+        <div id="verificacao"></div>
+      </section>
+    </main>
+  </div>
 </div>
 </body>
 </html>

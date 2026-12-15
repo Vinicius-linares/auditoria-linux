@@ -62,6 +62,15 @@ originais vão no fim do arquivo com o SHA-256 deles; **JSON** baixa os mesmos d
 Pela linha de comando: `sudo auditoria exportar SERVIDOR SESSAO [--formato json] > arquivo`.
 Cada exportação fica registrada no log da central com quem exportou.
 
+### Visual novo do painel
+
+Menu lateral com ícones e contador de alertas, título e explicação em cada página,
+indicadores com ícone (o de alertas leva direto à aba Alertas), botão **Atualizar** com a
+hora da última atualização, filtros e tabelas mais limpos, severidade com cor e acento,
+cartões de servidor com o estado ("Saudável" ou "Precisa de atenção"), tela de entrada
+nova e ícone na aba do navegador. Em telas pequenas o menu vira uma barra no topo.
+Continua sem bibliotecas nem fontes externas, dentro da mesma política de segurança (CSP).
+
 ### Falsos alertas corrigidos
 
 | Antes | Causa | Agora |
