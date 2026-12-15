@@ -115,3 +115,12 @@ tr.auto, li.auto > code, li.auto > .como { opacity: .55; }
 .t-erro { color: #ff8a8a; margin-left: 6px; }
 .origem { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 10px; background: #eef1f5; color: #3b4555; }
 .origem.o-sistema { background: #e9e4f6; color: var(--roxo); }
+
+/* Comandos perigosos */
+.selo-perigo { display: inline-block; margin-left: 10px; font-family: system-ui, sans-serif; font-size: 11px; font-weight: 600;
+  padding: 1px 7px; border-radius: 8px; white-space: nowrap; }
+.selo-perigo.p-alto { background: #ffcf3f; color: #3a2a00; }
+.selo-perigo.p-atencao { background: #ffe9b0; color: #5a4300; }
+.t-linha.perigo-alto { box-shadow: inset 4px 0 0 #ffcf3f; background: rgba(255, 207, 63, .16); }
+.t-linha.perigo-atencao { box-shadow: inset 4px 0 0 #e0b24a; }
+.t-linha.perigo-alto .t-cmd { color: #fff3c4; font-weight: 600; }

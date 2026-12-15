@@ -42,7 +42,7 @@ Então, quando o `vinicius` entra por SSH, dá `sudo -i` e depois `su - bob`, ca
 
 - Recebe lotes, confere assinatura, horário, hash de cada evento e a continuidade da cadeia. Grava em SQLite.
 - Gera alertas (tentativa de desligar a auditoria, apagar log, mexer em contas, virar root, servidor que parou de responder etc.).
-- Painel web com abas Atividade, Sessões, Alertas e Servidores. Os comandos digitados aparecem como um terminal por sessão (root em vermelho), separados do que é automático ou do sistema; a visão de sessão mostra também as teclas gravadas, a linha do tempo completa e a árvore de processos.
+- Painel web com abas Atividade, Sessões, Alertas e Servidores. Os comandos digitados aparecem como um terminal por sessão (root em vermelho, comandos perigosos com ⚠ e filtro próprio), separados do que é automático ou do sistema; a visão de sessão mostra também as teclas gravadas, a linha do tempo completa e a árvore de processos.
 - Linha de comando para as mesmas buscas (útil por SSH e em scripts).
 
 ## Por que essa escolha
@@ -249,7 +249,7 @@ Testado e funcionando:
 - Instalador do agente (`instalar-agente.sh`) e da central (`instalar-central.sh`) rodados nesta VM; central rodando com o usuário sem privilégio `auditoria`.
 - Painel web testado contra a central real, primeiro com jsdom e depois num navegador com motor Chromium (as telas em [`exemplos/painel.md`](exemplos/painel.md)): login, filtros, sessões, visão de sessão, alertas, servidores e verificação de integridade.
 - Coletor parado sem voltar: alerta "coletor parado" na central em menos de 2 minutos, e alerta de volta quando o auditd foi religado.
-- 43 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel, separação entre comandos digitados e automáticos, leitura x alteração, serviços oneshot, regras esperadas e reconhecimento de alertas.
+- 45 testes automáticos, que você pode rodar sem root e sem auditd (`python3 -m unittest discover -s testes`): formato do auditd, eventos reais, spool e cadeia, assinatura errada, horário velho, evento adulterado, lacuna, cadeia quebrada, adulteração do banco da central, alertas de pulso, login do painel, separação entre comandos digitados e automáticos, leitura x alteração, serviços oneshot, regras esperadas e reconhecimento de alertas.
 
 Não testado:
 

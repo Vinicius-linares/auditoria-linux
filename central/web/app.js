@@ -124,7 +124,7 @@ function marcaAuto(e) {
 
 // ---------------- atividade ----------------
 const EXPLICA_AT = {
-  digitados: "O que cada pessoa digitou no terminal, agrupado por sessão. Linhas em vermelho rodaram como root.",
+  digitados: "O que cada pessoa digitou no terminal, agrupado por sessão. Linhas em vermelho rodaram como root; ⚠ marca comandos perigosos (rm -rf, chmod 777, userdel, firewall...).",
   sistema: "Comandos que ninguém digitou: .bashrc e motd no login, filhos de scripts e programas, cron, serviços e o próprio agente.",
   eventos: "Logins, sudo/su, arquivos vigiados, contas, serviços e teclas gravadas pelo TTY.",
 };
@@ -137,11 +137,17 @@ function linhasTerminal(execs, host) {
     const quem = e.usuario_real || e.usuario_efetivo || e.usuario || "?";
     const root = (e.usuario_efetivo || quem) === "root";
     const falha = e.sucesso === 0 || e.sucesso === false;
-    return `<div class="t-linha${root ? " root" : ""}${falha ? " falha" : ""}" title="${esc(quando(e.ts))}${falha ? " · terminou com erro" : ""}">` +
+    const pg = e.perigo;
+    return `<div class="t-linha${root ? " root" : ""}${falha ? " falha" : ""}${pg ? " perigo-" + esc(pg.nivel) : ""}" title="${esc(quando(e.ts))}${falha ? " · terminou com erro" : ""}">` +
       `<span class="t-hora">${hora(e.ts)}</span>` +
       `<span class="t-prompt">${esc(quem)}@${esc((host || e.host || "").split(".")[0])}:${esc(e.cwd || "?")}${quem === "root" ? "#" : "$"}</span> ` +
-      `<span class="t-cmd">${esc(e.cmd)}</span>${falha ? `<span class="t-erro">✗</span>` : ""}</div>`;
+      `<span class="t-cmd">${esc(e.cmd)}</span>${falha ? `<span class="t-erro">✗</span>` : ""}${seloPerigo(pg)}</div>`;
   }).join("");
+}
+
+function seloPerigo(pg) {
+  if (!pg) return "";
+  return `<span class="selo-perigo p-${esc(pg.nivel)}" title="${pg.nivel === "alto" ? "Perigoso" : "Atenção"}">⚠ ${esc(pg.motivo)}</span>`;
 }
 
 function desenharDigitados(linhas) {
@@ -156,9 +162,10 @@ function desenharDigitados(linhas) {
     const p = execs[0], u = execs[execs.length - 1];
     const login = p.usuario && p.usuario !== "unset" ? p.usuario : "?";
     const nRoot = execs.filter(e => e.usuario_efetivo === "root" && login !== "root").length;
+    const nPerigo = execs.filter(e => e.perigo).length;
     return `<div class="terminal">
       <div class="term-cab">
-        <span><b>${esc(login)}</b> em <b>${esc(p.host)}</b> · ${quando(p.ts)} até ${hora(u.ts)} · ${execs.length} comando(s)${nRoot ? ` · <span class="como root">${nRoot} como root</span>` : ""}</span>
+        <span><b>${esc(login)}</b> em <b>${esc(p.host)}</b> · ${quando(p.ts)} até ${hora(u.ts)} · ${execs.length} comando(s)${nRoot ? ` · <span class="como root">${nRoot} como root</span>` : ""}${nPerigo ? ` · <span class="selo-perigo p-alto">⚠ ${nPerigo} perigoso(s)</span>` : ""}</span>
         ${linkSessao(p) ? `<a href="#" class="link-sessao abrir" data-host="${esc(p.host)}" data-ses="${p.ses}" data-boot="${esc(p.boot_id || "")}">abrir sessão #${p.ses}</a>` : ""}
       </div>
       <div class="t-corpo">${linhasTerminal(execs, p.host)}</div></div>`;
@@ -200,13 +207,13 @@ async function buscarAtividade(mais = false) {
     $("#t-sistema").innerHTML = todas.map(e => `<tr>
       <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td class="nowrap">${origemRotulo(e)}</td>
       <td>${esc(e.usuario === "unset" ? "(sistema)" : e.usuario)}</td><td>${como(e)}</td>
-      <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td><td>${linkSessao(e)}</td></tr>`).join("")
+      <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${seloPerigo(e.perigo)}</td><td>${linkSessao(e)}</td></tr>`).join("")
       || `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`;
     return;
   }
   $("#t-atividade").innerHTML = todas.map(e => `<tr>
       <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td>${esc(e.usuario === "unset" ? "(sistema)" : e.usuario)}</td><td>${como(e)}</td>
-      <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td><td>${linkSessao(e)}</td></tr>`).join("")
+      <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${seloPerigo(e.perigo)}</td><td>${linkSessao(e)}</td></tr>`).join("")
     || `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`;
 }
 
@@ -247,6 +254,7 @@ function desenharSessao() {
       <div><span>Origem</span>${esc(origem)}</div>
       <div><span>Comandos digitados</span>${digitados.length} <span class="sutil">(+${autos} automáticos)</span></div>
       <div><span>Digitados como root</span>${root}</div>
+      <div><span>Comandos perigosos</span>${evs.filter(e => e.perigo).length ? `<span class="selo-perigo p-alto">⚠ ${evs.filter(e => e.perigo).length}</span>` : "0"}</div>
       <div><span>Trocas de usuário</span>${esc(contas.join(", ") || "nenhuma")}</div>
       <div><span>Boot</span>${esc((s.boot_id || "").slice(0, 8))}</div>
     </div>`;
@@ -262,7 +270,7 @@ function desenharSessao() {
     const as = evs.filter(ehAutomatico);
     corpo.innerHTML = as.length ? `<table class="dados"><thead><tr><th>Quando</th><th>Origem</th><th>Como</th><th>Comando</th></tr></thead><tbody>` +
       as.map(e => `<tr><td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${origemRotulo(e)}</td><td>${como(e)}</td>
-        <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td></tr>`).join("") + `</tbody></table>`
+        <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${seloPerigo(e.perigo)}</td></tr>`).join("") + `</tbody></table>`
       : `<p class="vazio cartao">Nenhum comando automático ou do sistema nesta sessão.</p>`;
   } else if (estado.visao === "teclas") {
     const blocos = evs.filter(e => e.tipo === "teclas");

@@ -57,6 +57,7 @@
         <label>Até <input name="ate" type="datetime-local"></label>
         <label class="largo">Texto <input name="texto" placeholder="ex.: shadow, rm -rf, /etc/"></label>
         <label class="check"><input name="como_root" type="checkbox" value="1"> Só o que rodou como root</label>
+        <label class="check" title="rm -rf, chmod 777, userdel, firewall, dd, mkfs, curl | sh..."><input name="so_perigosos" type="checkbox" value="1"> Só comandos perigosos</label>
         <button type="submit">Buscar</button>
       </form>
       <div id="r-digitados"></div>

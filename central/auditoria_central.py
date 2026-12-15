@@ -199,6 +199,54 @@ RE_UNIDADE_CRITICA = re.compile(r"(^|[\s/])(auditd|auditoria-agente[\w.-]*|audit
 SEMPRE_ALTERAM = {"rm", "shred", "truncate", "unlink", "chattr", "chmod", "chown", "mv", "ln"}
 
 
+# Comandos perigosos: só marcam a linha no painel e na busca, não geram alerta.
+# Cada item: (nível, motivo, regex). "alto" vem antes de "atencao"; vale o primeiro que casar.
+_P = r"(?:^|[\s/;&|(])"          # começo do nome do programa (aceita /usr/bin/rm, sudo rm, bash -c "...; rm")
+_SIS = r"/(?:\s|$|\*|(?:etc|var|usr|boot|home|root|bin|sbin|lib|lib64|opt|srv|dev|proc|sys)(?:/|\s|$))"
+PERIGOSOS = [
+    ("alto", "apaga pasta inteira do sistema", _P + r"rm\s+(?:-\S+\s+)*-\S*(?:r\S*f|f\S*r)\S*\s+(?:\S+\s+)*" + _SIS),
+    ("alto", "apaga pasta inteira do sistema", _P + r"rm\s+(?:\S+\s+)*(?:-r|--recursive)\s+(?:\S+\s+)*-f\s+(?:\S+\s+)*" + _SIS),
+    ("alto", "formata disco", _P + r"(?:mkfs(?:\.\w+)?|wipefs|mkswap)\s"),
+    ("alto", "grava direto no disco", _P + r"dd\s+.*\bof=/dev/(?!null\b)"),
+    ("alto", "destrói arquivo sem volta", _P + r"shred\s"),
+    ("alto", "dá permissão total a todo mundo", _P + r"chmod\s+(?:-\S+\s+)*0?777\b"),
+    ("alto", "liga o setuid (roda como dono)", _P + r"chmod\s+(?:-\S+\s+)*(?:[ugoa]*\+\S*s|[2-7][0-7]{3}\b)"),
+    ("alto", "troca o dono da raiz do sistema", _P + r"chown\s+(?:-\S+\s+)*-R\s+(?:\S+\s+)*" + _SIS),
+    ("alto", "remove usuário ou grupo", _P + r"(?:userdel|deluser|groupdel|delgroup)\s"),
+    ("alto", "derruba o firewall", _P + r"(?:iptables|ip6tables)\s+(?:.*\s)?(?:-F|--flush|-X)\b|" + _P + r"nft\s+flush|" + _P + r"ufw\s+disable"),
+    ("alto", "desliga a proteção do sistema", _P + r"setenforce\s+0|" + _P + r"(?:aa-teardown|aa-disable)\b"),
+    ("alto", "para firewall ou auditoria",
+     _P + r"systemctl\s+(?:stop|disable|mask|kill)\s+(?:\S+\s+)*(?:firewalld|ufw|iptables|nftables|auditd|apparmor)(?:\.service)?\b"),
+    ("alto", "baixa e executa script da internet", r"(?:curl|wget)\s[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b"),
+    ("alto", "abre shell remoto (reverse shell)", r"/dev/tcp/|" + _P + r"(?:nc|ncat|netcat)\s+(?:.*\s)?-[ec]\s|" + _P + r"socat\s+.*exec:"),
+    ("alto", "apaga todos os agendamentos", _P + r"crontab\s+(?:-\S+\s+)*-r\b"),
+    ("alto", "apaga ou zera log", _P + r"(?:rm|truncate|shred)\s+(?:.*\s)?/var/log/"),
+    ("alto", "apaga o histórico de comandos", r"history\s+-c|unset\s+HISTFILE|HISTFILE=/dev/null|HISTSIZE=0|set\s+\+o\s+history"),
+    ("atencao", "apaga pasta inteira", _P + r"rm\s+(?:\S+\s+)*-\S*(?:r\S*f|f\S*r)|" + _P + r"rm\s+(?:\S+\s+)*(?:-r|--recursive)\s"),
+    ("atencao", "cria ou altera conta", _P + r"(?:useradd|adduser|usermod|groupadd|groupmod|gpasswd)\s"),
+    ("atencao", "troca senha de outra conta", _P + r"passwd\s+(?!-S\b)(?:-\S+\s+)*[a-z_][\w.-]*\s*$"),
+    ("atencao", "mexe em quem pode usar sudo", _P + r"visudo\b|(?:vi|vim|nano|tee|sed\s+-i)\s+(?:.*\s)?/etc/sudoers"),
+    ("atencao", "edita arquivo de contas", _P + r"(?:vi|vim|nano|vipw|vigr|tee|sed\s+-i)\s+(?:.*\s)?/etc/(?:passwd|shadow|group|gshadow)\b"),
+    ("atencao", "desliga ou reinicia o servidor", _P + r"(?:shutdown|reboot|halt|poweroff)\b|" + _P + r"init\s+[06]\b|" + _P + r"systemctl\s+(?:reboot|poweroff|halt)\b"),
+    ("atencao", "regra de firewall", _P + r"(?:iptables|ip6tables)\s+(?:.*\s)?-[ADIP]\s|" + _P + r"ufw\s+(?:allow|deny|delete)\b|" + _P + r"firewall-cmd\s+.*--(?:add|remove)"),
+    ("atencao", "mexe em chaves SSH", _P + r"(?:vi|vim|nano|tee|cp|mv|rm)\s+(?:.*\s)?\S*\.ssh/authorized_keys"),
+    ("atencao", "carrega ou remove módulo do kernel", _P + r"(?:insmod|rmmod|modprobe\s+(?:.*\s)?-r)\s"),
+    ("atencao", "mata processos à força", _P + r"(?:kill|pkill|killall)\s+(?:.*\s)?-(?:9|KILL|SIGKILL)\b"),
+]
+PERIGOSOS = [(n, m, re.compile(r)) for n, m, r in PERIGOSOS]
+
+
+def perigo(cmd):
+    """Diz se um comando é perigoso: {"nivel": "alto"|"atencao", "motivo": "..."} ou None."""
+    if not cmd:
+        return None
+    texto = str(cmd)
+    for nivel, motivo, rx in PERIGOSOS:
+        if rx.search(texto):
+            return {"nivel": nivel, "motivo": motivo}
+    return None
+
+
 def _altera_arquivos_auditoria(prog, argv):
     args = argv[1:]
     alvos = [a for a in args if RE_AUD_LOG.search(a)]
@@ -803,8 +851,20 @@ class Nucleo:
             where.append("id < ?")
             args.append(int(f["antes_id"]))
         sql = ("SELECT id, host, ts, tipo, boot_id, ses, auid, usuario, uid, usuario_real, euid, usuario_efetivo, pid, ppid, "
-               "tty, exe, comm, cwd, cmd, sucesso, chave, origem, via FROM eventos WHERE %s ORDER BY ts DESC, id DESC LIMIT ?" % " AND ".join(where))
-        return self.db.q(sql, args + [min(int(limite), 5000)])
+               "tty, exe, comm, cwd, cmd, sucesso, chave, origem, via FROM eventos WHERE %s ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?" % " AND ".join(where))
+        limite = min(int(limite), 5000)
+        so_perigosos = f.get("so_perigosos") in ("1", 1, True, "true")
+        saida, offset, lote = [], 0, (2000 if so_perigosos else limite)
+        while True:
+            linhas = self.db.q(sql, args + [lote, offset])
+            for l in linhas:
+                l["perigo"] = perigo(l.get("cmd")) if l.get("tipo") in ("exec", "teclas") else None
+                if not so_perigosos or l["perigo"]:
+                    saida.append(l)
+            offset += len(linhas)
+            # sem filtro: uma consulta só; com filtro: lê em lotes até achar o bastante (no máximo 100 mil linhas)
+            if not so_perigosos or len(saida) >= limite or len(linhas) < lote or offset >= 100000:
+                return saida[:limite]
 
     def sessoes(self, f, limite=200):
         where, args = ["ses IS NOT NULL AND ses != %d" % AUID_VAZIO], []
@@ -851,6 +911,7 @@ class Nucleo:
             for k in ("teclas", "argv", "origem", "conta_destino", "programa", "caminhos", "processo", "operacao"):
                 if k in d:
                     e[k] = d[k]
+            e["perigo"] = perigo(e.get("cmd")) if e["tipo"] == "exec" else None
         alertas = self.db.q("SELECT * FROM alertas WHERE host=? AND boot_id=? AND ses=? ORDER BY ts", (host, boot, int(ses)))
         return {"host": host, "boot_id": boot, "ses": int(ses), "eventos": evs, "alertas": alertas}
 
@@ -1210,6 +1271,7 @@ def main():
     for o in ("usuario", "host", "tipo", "desde", "ate", "texto", "ses"):
         b.add_argument("--" + o)
     b.add_argument("--como-root", action="store_true")
+    b.add_argument("--perigosos", action="store_true", help="só comandos perigosos (rm -rf, chmod 777, userdel...)")
     b.add_argument("--limite", type=int, default=100)
     b.add_argument("--json", action="store_true")
     s = sub.add_parser("sessoes")
@@ -1276,6 +1338,7 @@ def main():
     elif a.cmd == "buscar":
         f = {k: getattr(a, k) for k in ("usuario", "host", "tipo", "desde", "ate", "texto", "ses")}
         f["como_root"] = a.como_root
+        f["so_perigosos"] = a.perigosos
         r = nucleo.buscar(f, a.limite)
         if a.json:
             print(json.dumps(r, ensure_ascii=False, indent=1))
@@ -1285,7 +1348,9 @@ def main():
             l["como"] = l["usuario_efetivo"] if l["tipo"] == "exec" else l["usuario_real"]
             if l.get("ses") == AUID_VAZIO:  # processo sem login (serviço, cron, boot)
                 l["ses"], l["usuario"] = "-", "(sistema)"
-        tabela(list(reversed(r)), ["quando", "host", "ses", "usuario", "como", "tipo", "cmd"])
+            pg = l.get("perigo")
+            l["perigo"] = ("ALTO: " if pg["nivel"] == "alto" else "atenção: ") + pg["motivo"] if pg else ""
+        tabela(list(reversed(r)), ["quando", "host", "ses", "usuario", "como", "tipo", "cmd"] + (["perigo"] if any(l["perigo"] for l in r) else []))
     elif a.cmd == "sessoes":
         r = nucleo.sessoes(vars(a))
         for l in r:

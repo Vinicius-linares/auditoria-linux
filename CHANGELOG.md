@@ -23,6 +23,15 @@ terminal com hora, `usuário@servidor:pasta$` e o comando, e as linhas que rodar
 root ficam em vermelho. O que é automático ou do sistema fica à parte, em
 **Sistema e automáticos** (com a origem de cada um), e logins, sudo, arquivos e teclas
 em **Outros eventos**. A tela de uma sessão segue a mesma divisão.
+
+### Comandos perigosos
+
+Comandos como `rm -rf` em pasta do sistema, `chmod 777`, setuid, `userdel`, `mkfs`, `dd` para
+disco, `iptables -F`, `systemctl stop auditd`, `curl ... | sh`, shell reverso, `crontab -r`,
+apagar log ou histórico aparecem com ⚠ e o motivo (nível alto ou atenção). No painel, a
+opção "Só comandos perigosos" filtra a lista; pela linha de comando:
+`sudo auditoria buscar --perigosos`. É só destaque: os alertas continuam os mesmos.
+A lista fica em `PERIGOSOS`, no começo do `auditoria_central.py`.
 A contagem de "comandos como root" usa só os digitados. Os alertas continuam valendo
 para todos os processos: um script que apaga log gera alerta do mesmo jeito.
 
@@ -71,7 +80,7 @@ compara as regras carregadas com o `/etc/audit/audit.rules`.
 
 ### Testes
 
-De 31 para 43 testes: classificação digitado/automático (amostra real, scripts,
+De 31 para 45 testes: classificação digitado/automático (amostra real, scripts,
 `sudo` com `use_pty`, subshells, cron, sistema), leitura x alteração de arquivos,
 serviços oneshot, consultas de conta, programa travado, regras esperadas com recarga,
 reconhecimento em lote pelo painel e migração de banco antigo.
