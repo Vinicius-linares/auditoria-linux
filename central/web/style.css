@@ -135,6 +135,14 @@ select { padding-right: 28px; }
 .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; color: #fff; letter-spacing: -.01em; }
 .logo i[data-ic] { width: 34px; height: 34px; padding: 7px; border-radius: 9px; background: var(--azul); color: #fff; box-shadow: 0 4px 14px rgba(37, 99, 235, .45); }
 
+/* Logo do menu: mesmo desenho da tela de entrada */
+.logo-marca { width: 40px; height: 40px; flex: none; color: #10b981; filter: drop-shadow(0 4px 14px rgba(16, 185, 129, .35)); }
+.logo-marca svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.logo-marca .escudo { fill: #0d3b30; stroke: #22c55e; }
+.logo-marca .visto { display: inline; stroke: #a7f3d0; }
+.logo em { font-style: normal; color: #22c55e; }
+.lateral .logo { gap: 9px; font-size: 16.5px; font-weight: 750; }
+
 /* Estrutura: menu lateral + conteúdo */
 #app { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
 .lateral { background: var(--lateral); color: #94a3b8; display: flex; flex-direction: column; gap: 22px; padding: 20px 14px;
@@ -340,6 +348,72 @@ a.botao i[data-ic], a.discreto i[data-ic] { width: 16px; height: 16px; }
   border: 3px solid var(--borda); border-top-color: var(--azul); animation: girar .7s linear infinite; }
 @keyframes girar { to { transform: rotate(360deg); } }
 
+/* Tema escuro: mesmo visual da tela de entrada */
+@media screen {
+  :root {
+    color-scheme: dark;
+    --fundo: #0a111d; --painel: #0f1928; --texto: #e6edf6; --texto-2: #c3cfdf; --sutil: #8a9bb3; --borda: #1e2a3c; --borda-forte: #2a3a50;
+    --azul: #10b981; --azul-escuro: #059669; --azul-suave: rgba(16, 185, 129, .12);
+    --vermelho: #f87171; --vermelho-suave: rgba(248, 113, 113, .12); --laranja: #fbbf24; --laranja-suave: rgba(251, 191, 36, .12);
+    --verde: #22c55e; --verde-suave: rgba(34, 197, 94, .12); --roxo: #a78bfa; --roxo-suave: rgba(167, 139, 250, .14);
+    --lateral: #080e19; --term: #070d17; --term-cab: #0c1522; --term-texto: #d7e2f0;
+    --sombra: 0 1px 2px rgba(0, 0, 0, .25); --sombra-alta: 0 14px 34px rgba(0, 0, 0, .4);
+  }
+  body { background:
+      radial-gradient(900px 520px at 20% 0%, rgba(16, 185, 129, .10), transparent 60%),
+      radial-gradient(700px 500px at 100% 100%, rgba(37, 99, 235, .07), transparent 60%),
+      linear-gradient(rgba(148, 163, 184, .035) 1px, transparent 1px) 0 0 / 44px 44px,
+      linear-gradient(90deg, rgba(148, 163, 184, .035) 1px, transparent 1px) 0 0 / 44px 44px,
+      var(--fundo);
+    background-attachment: fixed; }
+  ::selection { background: rgba(16, 185, 129, .35); }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline-color: rgba(16, 185, 129, .7); }
+
+  button:hover { background: rgba(148, 163, 184, .08); }
+  button.primario { background: linear-gradient(90deg, #059669, #22c55e); border-color: #10b981; color: #fff; box-shadow: 0 6px 18px rgba(16, 185, 129, .25); }
+  button.primario:hover { background: linear-gradient(90deg, #047857, #16a34a); border-color: #059669; }
+  button.discreto:hover { background: rgba(16, 185, 129, .1); border-color: rgba(16, 185, 129, .4); color: #34d399; }
+  input, select { background: #0a121f; border-color: #263447; }
+  input:focus, select:focus { box-shadow: 0 0 0 3px rgba(16, 185, 129, .2); }
+
+  .logo i[data-ic] { background: linear-gradient(135deg, #059669, #22c55e); box-shadow: 0 4px 16px rgba(16, 185, 129, .4); }
+  .lateral { border-right: 1px solid var(--borda); }
+  .lateral nav button.ativa { background: rgba(16, 185, 129, .13); }
+  .lateral nav button.ativa::before { background: #10b981; }
+  .lateral nav button.ativa i[data-ic] { color: #34d399; }
+  .lateral-pe, .avatar { border-color: var(--borda); }
+  .avatar { background: #13203a; }
+  .contador, .como.root { background: #dc2626; }
+
+  .kpi, .cartao, .filtros, .tabela { background: rgba(15, 25, 40, .85); }
+  button.kpi:hover { border-color: rgba(248, 113, 113, .45); background: rgba(15, 25, 40, .95); }
+  .kpi.alerta, .cartao.problema { border-color: rgba(248, 113, 113, .4); }
+
+  .visoes { background: #0a121f; border: 1px solid var(--borda); }
+  .visoes button:hover { background: rgba(148, 163, 184, .08); }
+  .visoes button.ativa { background: #16233a; }
+  .visoes button.ativa i[data-ic], .sub-abas button.ativa { color: #34d399; }
+
+  table.dados { background: transparent; }
+  table.dados th { background: #0c1624; }
+  table.dados td { border-bottom-color: #172234; }
+  table.dados tbody tr:hover td { background: rgba(148, 163, 184, .05); }
+
+  .tipo, .origem, .sev-info, .via, .arvore code { background: rgba(148, 163, 184, .12); color: #b6c3d6; }
+  .t-sudo, .t-privilegio, .sev-media { color: #fbbf24; }
+  .t-login, .t-sessao_inicio, .t-sessao_fim, .estado.ok { color: #4ade80; }
+  .faixa.sev-media { border-color: rgba(251, 191, 36, .35); color: #fcd34d; }
+  .faixa.sev-alta { border-color: rgba(248, 113, 113, .35); color: #fca5a5; }
+
+  a.botao { background: linear-gradient(90deg, #059669, #22c55e); box-shadow: 0 6px 18px rgba(16, 185, 129, .25); }
+  a.botao:hover { background: linear-gradient(90deg, #047857, #16a34a); }
+  a.discreto:hover { background: rgba(148, 163, 184, .08); }
+  #sessao-corpo > .arvore { background: rgba(15, 25, 40, .85); }
+  .terminal { border-color: var(--borda); box-shadow: 0 14px 34px rgba(0, 0, 0, .35); }
+  .term-cab { border-bottom-color: var(--borda); }
+  .term-cab a { color: #6ee7b7; }
+}
+
 /* Telas menores */
 @media (max-width: 1100px) {
   .resumo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -347,7 +421,8 @@ a.botao i[data-ic], a.discreto i[data-ic] { width: 16px; height: 16px; }
 @media (max-width: 860px) {
   #app { grid-template-columns: 1fr; }
   .lateral { position: sticky; top: 0; z-index: 5; height: auto; flex-direction: row; align-items: center; gap: 8px; padding: 10px 12px; overflow-x: auto; }
-  .lateral .logo span, .nav-titulo, .quem, .avatar { display: none; }
+  .lateral .logo > span:not(.logo-marca), .nav-titulo, .quem, .avatar { display: none; }
+  .logo-marca { width: 34px; height: 34px; }
   .lateral nav { flex-direction: row; gap: 2px; }
   .lateral nav button { padding: 8px 10px; white-space: nowrap; }
   .lateral nav button.ativa::before { display: none; }

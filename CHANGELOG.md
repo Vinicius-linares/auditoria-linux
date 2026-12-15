@@ -76,6 +76,10 @@ sistema faz, com um terminal de exemplo e os recursos principais; à direita, o 
 acesso com ícones, botão para mostrar a senha e aviso quando a conexão não usa TLS.
 Nenhum dado da central aparece antes do login.
 
+O painel por dentro ganhou o mesmo visual: fundo escuro com grade, verde no lugar do azul
+nos botões, abas e links, e o logo do menu e o ícone da aba iguais ao da tela de entrada.
+Na impressão a página continua clara.
+
 ### Falsos alertas corrigidos
 
 | Antes | Causa | Agora |
