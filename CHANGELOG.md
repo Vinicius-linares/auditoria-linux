@@ -71,6 +71,11 @@ cartões de servidor com o estado ("Saudável" ou "Precisa de atenção"), tela 
 nova e ícone na aba do navegador. Em telas pequenas o menu vira uma barra no topo.
 Continua sem bibliotecas nem fontes externas, dentro da mesma política de segurança (CSP).
 
+A tela de entrada ficou escura, no estilo de um console de segurança: à esquerda, o que o
+sistema faz, com um terminal de exemplo e os recursos principais; à direita, o cartão de
+acesso com ícones, botão para mostrar a senha e aviso quando a conexão não usa TLS.
+Nenhum dado da central aparece antes do login.
+
 ### Falsos alertas corrigidos
 
 | Antes | Causa | Agora |

@@ -25,6 +25,11 @@ const ICONES = {
   coroa: '<path d="M4 17l-1-9 5 4 4-7 4 7 5-4-1 9H4z"/><line x1="4" y1="20" x2="20" y2="20"/>',
   aviso: '<path d="M12 3.5l9.5 17h-19L12 3.5z"/><line x1="12" y1="10" x2="12" y2="14"/><line x1="12" y1="17.3" x2="12.01" y2="17.3"/>',
   ok: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 10"/>',
+  usuario: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.2 4.2-6.5 8-6.5s7 2.3 8 6.5"/>',
+  olho: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  olho_fechado: '<path d="M10.6 5.1A10 10 0 0112 5c6.4 0 10 7 10 7a17 17 0 01-3 3.9M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.6 9.6 0 005.4-1.6"/><path d="M9.9 9.9a3 3 0 004.2 4.2"/><line x1="3" y1="3" x2="21" y2="21"/>',
+  seta: '<polyline points="9 6 15 12 9 18"/>',
+  codigo: '<polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="13.5" y1="5" x2="10.5" y2="19"/>',
 };
 function ic(nome) {
   return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONES[nome] || ""}</svg>`;
@@ -508,6 +513,17 @@ document.addEventListener("DOMContentLoaded", () => {
   preencherIcones();
   $("#form-login").addEventListener("submit", entrar);
   $("#atualizar").addEventListener("click", recarregar);
+  $("#conexao-login").textContent = location.protocol === "https:" ? "conexão protegida por TLS" : "sem TLS: use só em laboratório";
+  $(".ver-senha").addEventListener("click", e => {
+    const campo = $("#form-login [name=senha]"), mostrar = campo.type === "password";
+    campo.type = mostrar ? "text" : "password";
+    const b = e.currentTarget;
+    b.title = mostrar ? "Esconder senha" : "Mostrar senha";
+    b.setAttribute("aria-label", b.title);
+    b.innerHTML = `<i data-ic="${mostrar ? "olho_fechado" : "olho"}"></i>`;
+    preencherIcones(b);
+    campo.focus();
+  });
   $("#sair").addEventListener("click", async () => { await api("/api/v1/logout", { method: "POST" }); mostrarLogin(); });
   for (const b of $$("nav button")) b.addEventListener("click", () => {
     trocarAba(b.dataset.aba);

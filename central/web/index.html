@@ -10,25 +10,64 @@
 </head>
 <body>
 <div id="tela-login" class="oculto">
-  <div class="login-marca">
-    <div class="logo"><i data-ic="escudo"></i><span>Auditoria Linux</span></div>
+  <svg class="circuito" viewBox="0 0 600 900" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+    <path d="M600 70 H560 L540 90 V150"/><circle cx="540" cy="150" r="4"/>
+    <path d="M600 110 H580 V210"/><circle cx="580" cy="210" r="4"/>
+    <path d="M600 760 H585 L565 780 V860"/><circle cx="565" cy="860" r="4"/>
+    <path d="M0 880 H30 L50 860 V820"/><circle cx="50" cy="820" r="4"/>
+  </svg>
+  <section class="login-marca">
+    <div class="marca-login">
+      <span class="logo-grande"><svg viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="4" y="10" width="40" height="32" rx="5"/><line x1="4" y1="19" x2="44" y2="19"/>
+        <polyline points="11 26 17 31 11 36"/><line x1="21" y1="36" x2="29" y2="36"/>
+        <path class="escudo" d="M46 26l13 5v9c0 8-5.5 14.5-13 17-7.5-2.5-13-9-13-17v-9l13-5z"/>
+        <path class="visto" d="M40.5 41l4 4 7-7"/></svg></span>
+      <div>
+        <div class="nome-marca">Auditoria <em>Linux</em></div>
+        <span class="pilula">Auditoria de servidores Linux</span>
+      </div>
+    </div>
     <h2>Quem fez o quê, em qual servidor, e quando.</h2>
-    <ul>
-      <li><i data-ic="terminal"></i> Comandos digitados por cada pessoa, inclusive depois de virar root</li>
-      <li><i data-ic="sino"></i> Alertas quando alguém tenta mexer na própria auditoria</li>
-      <li><i data-ic="cadeado"></i> Eventos encadeados por hash: adulteração aparece</li>
-    </ul>
-  </div>
-  <div class="login-lado">
+    <p class="chamada">Cada comando digitado fica no nome de quem digitou, mesmo depois de virar root.
+      Os eventos são encadeados por hash e chegam assinados à central.</p>
+    <div class="term-demo" aria-label="Exemplo de uso da linha de comando">
+      <div class="term-demo-cab"><span class="bolinhas"></span><span>terminal · auditoria@central: ~</span></div>
+      <pre><span class="l l1"><span class="pr">$</span> sudo auditoria buscar --usuario maria --desde 24h</span>
+<span class="l l2"><span class="ok">[✓]</span> 38 comandos digitados em 3 sessões</span>
+<span class="l l3"><span class="ok">[✓]</span> 12 rodaram como root depois do "sudo -i"</span>
+<span class="l l4"><span class="at">[▲]</span> rm -rf /var/log/app marcado como perigoso</span>
+<span class="l l5"><span class="ok">[✓]</span> automáticos (.bashrc, cron, scripts) à parte</span>
+<span class="l l6"><span class="ok">[✓]</span> cadeia de hash íntegra em todos os servidores</span><span class="cursor"></span></pre>
+    </div>
+    <div class="destaques">
+      <div><b>Root</b><span><i class="ponto-verde"></i>rastreado até a pessoa</span></div>
+      <div><b>SHA-256</b><span>eventos encadeados</span></div>
+      <div><b>Alertas</b><span>se mexerem na auditoria</span></div>
+    </div>
+    <div class="selos">
+      <span><i data-ic="escudo"></i>auditd</span>
+      <span><i data-ic="terminal"></i>pam_tty_audit</span>
+      <span><i data-ic="cadeado"></i>HMAC + TLS</span>
+      <span><i data-ic="codigo"></i>Código aberto (MIT)</span>
+    </div>
+  </section>
+  <section class="login-lado">
     <form id="form-login" class="login">
-      <h1>Entrar</h1>
-      <p class="sutil">Acesse o painel para investigar a atividade dos servidores.</p>
-      <label>Usuário <input name="usuario" autocomplete="username" value="admin" required></label>
-      <label>Senha <input name="senha" type="password" autocomplete="current-password" required autofocus></label>
-      <button type="submit" class="primario largo">Entrar</button>
+      <span class="pilula">Plataforma de auditoria de servidores Linux</span>
+      <h1>Acesse sua conta</h1>
+      <p class="sutil">Entre com seu usuário para abrir o painel de auditoria.</p>
+      <label>Usuário
+        <span class="campo"><i data-ic="usuario"></i><input name="usuario" autocomplete="username" value="admin" required></span></label>
+      <label>Senha
+        <span class="campo"><i data-ic="cadeado"></i><input name="senha" type="password" autocomplete="current-password" required autofocus>
+          <button type="button" class="ver-senha" title="Mostrar senha" aria-label="Mostrar senha"><i data-ic="olho"></i></button></span></label>
       <p id="erro-login" class="erro"></p>
+      <button type="submit" class="entrar">Entrar no painel <i data-ic="seta"></i></button>
+      <p class="login-ajuda">Sem acesso? Peça ao administrador da central.</p>
     </form>
-  </div>
+    <p class="login-rodape">Auditoria Linux · código aberto · <span id="conexao-login"></span></p>
+  </section>
 </div>
 
 <div id="app" class="oculto">
