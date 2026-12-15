@@ -1,0 +1,11 @@
+[Unit]
+Description=Auditoria Linux - Monitoramento automatico
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=auditoria-healthcheck.service
+
+[Install]
+WantedBy=timers.target

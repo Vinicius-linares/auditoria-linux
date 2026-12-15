@@ -1,0 +1,91 @@
+#!/bin/bash
+
+CENTRAL_URL=$(python3 - <<'CONF'
+import configparser
+c = configparser.ConfigParser()
+c.read("/etc/auditoria-agente/agente.conf")
+print(c.get("agente", "central"))
+CONF
+) || exit 1
+
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+CYAN='\033[0;36m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+echo
+echo -e "${CYAN}==================================================${NC}"
+echo -e "${CYAN}          AUDITORIA LINUX - STATUS${NC}"
+echo -e "${CYAN}==================================================${NC}"
+
+printf "%-20s : %s\n" "Hostname" "$(hostname -f)"
+printf "%-20s : %s\n" "Data" "$(date '+%d/%m/%Y %H:%M:%S')"
+printf "%-20s : %s\n" "Kernel" "$(uname -r)"
+printf "%-20s : %s\n" "Uptime" "$(uptime -p)"
+
+echo
+echo -e "${CYAN}========== SERVICOS ==========${NC}"
+
+for svc in auditoria-central auditd auditoria-agente-enviador; do
+    if systemctl is-active --quiet "$svc"; then
+        printf "%-30s : ${GREEN}RUNNING${NC}\n" "$svc"
+    else
+        printf "%-30s : ${RED}FAILED/INACTIVE${NC}\n" "$svc"
+    fi
+done
+
+echo
+echo -e "${CYAN}========== COLETOR ==========${NC}"
+
+if pgrep -f '^([^ ]*/)?python3 /opt/auditoria-agente/auditoria_agente.py coletor$' >/dev/null; then
+    echo -e "${GREEN}Coletor operacional${NC}"
+else
+    echo -e "${RED}Coletor nao identificado${NC}"
+fi
+
+echo
+echo -e "${CYAN}========== PORTA HTTPS ==========${NC}"
+
+ss -lntp 'sport = :8443'
+
+echo
+echo -e "${CYAN}========== HEALTHCHECK ==========${NC}"
+
+if curl --noproxy '*' \
+    --cacert /etc/auditoria-central/tls.crt \
+    --connect-timeout 5 --max-time 10 \
+    -fsS "${CENTRAL_URL%/}/saude"; then
+    echo
+    echo -e "${GREEN}HTTPS operacional${NC}"
+else
+    echo -e "${RED}Falha no healthcheck${NC}"
+fi
+
+echo
+echo -e "${CYAN}========== STATUS AGENTE ==========${NC}"
+
+python3 /opt/auditoria-agente/auditoria_agente.py status
+
+echo
+echo -e "${CYAN}========== INTEGRIDADE ==========${NC}"
+
+sudo -u auditoria python3 \
+    /opt/auditoria-central/auditoria_central.py \
+    -c /etc/auditoria-central/central.conf verificar
+
+echo
+echo -e "${CYAN}========== RECURSOS ==========${NC}"
+
+free -h
+df -h /
+
+echo
+echo -e "${CYAN}========== BANCO DE DADOS ==========${NC}"
+
+du -sh /var/lib/auditoria-central/
+du -sh /var/lib/auditoria-agente/
+
+echo
+echo -e "${CYAN}==================================================${NC}"

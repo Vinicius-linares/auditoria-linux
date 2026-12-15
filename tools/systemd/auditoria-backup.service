@@ -1,0 +1,16 @@
+[Unit]
+Description=Auditoria Linux - Backup SQLite
+After=auditoria-central.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/auditoria-backup
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/auditoria-linux
+ReadWritePaths=/var/lib/auditoria-central
+ProtectHome=yes

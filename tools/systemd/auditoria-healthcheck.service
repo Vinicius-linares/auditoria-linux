@@ -1,0 +1,13 @@
+[Unit]
+Description=Auditoria Linux - Healthcheck
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/auditoria-healthcheck
+TimeoutStartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

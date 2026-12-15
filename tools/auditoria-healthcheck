@@ -1,0 +1,67 @@
+#!/bin/bash
+
+RC=0
+
+check() {
+    local name="$1"
+    shift
+
+    if "$@" >/dev/null 2>&1; then
+        printf "[OK] %s\n" "$name"
+    else
+        printf "[FAIL] %s\n" "$name"
+        RC=1
+    fi
+}
+
+echo "========== AUDITORIA HEALTHCHECK =========="
+echo "Data: $(date '+%F %T')"
+echo
+
+for svc in auditoria-central auditd auditoria-agente-enviador; do
+    check "$svc" systemctl is-active --quiet "$svc"
+done
+
+check "Coletor auditd" pgrep -f \
+'^([^ ]*/)?python3 /opt/auditoria-agente/auditoria_agente.py coletor$'
+
+if CENTRAL_URL=$(python3 - <<'PY'
+import configparser
+
+c = configparser.ConfigParser()
+c.read("/etc/auditoria-agente/agente.conf")
+print(c.get("agente", "central"))
+PY
+); then
+    check "API HTTPS" curl --noproxy '*' \
+        --cacert /etc/auditoria-agente/ca.pem \
+        --connect-timeout 5 \
+        --max-time 10 \
+        -fsS "${CENTRAL_URL%/}/saude"
+else
+    echo "[FAIL] Configuracao da central"
+    RC=1
+fi
+
+check "Eventos perdidos pelo kernel" bash -o pipefail -c \
+'auditctl -s | grep -Eq "^lost[[:space:]]+0$"'
+
+check "Regras de auditoria carregadas" bash -o pipefail -c \
+'auditctl -l | grep -q aud_exec'
+
+check "Agendamento de backup" systemctl is-active --quiet \
+auditoria-backup.timer
+
+echo
+
+check "Armazenamento" /usr/local/sbin/auditoria-storage
+
+echo
+
+if [ "$RC" -eq 0 ]; then
+    echo "STATUS: HEALTHY"
+else
+    echo "STATUS: UNHEALTHY"
+fi
+
+exit "$RC"

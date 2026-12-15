@@ -1,0 +1,63 @@
+#!/bin/bash
+
+CENTRAL="/opt/auditoria-central/auditoria_central.py"
+CONF="/etc/auditoria-central/central.conf"
+
+if [ "$EUID" -ne 0 ]; then
+    echo "Execute como root ou utilizando sudo."
+    exit 1
+fi
+
+case "${1:-help}" in
+    status)
+        exec /usr/local/sbin/auditoria-status
+        ;;
+    health)
+        exec /usr/local/sbin/auditoria-healthcheck
+        ;;
+    integridade)
+        shift
+        exec /usr/local/sbin/auditoria-integridade "$@"
+        ;;
+    storage)
+        exec /usr/local/sbin/auditoria-storage
+        ;;
+    backup)
+        exec systemctl start auditoria-backup.service
+        ;;
+    logs)
+        exec journalctl \
+            -u auditoria-central \
+            -u auditoria-agente-enviador \
+            -n 50 --no-pager
+        ;;
+    timers)
+        exec systemctl list-timers --all 'auditoria-*'
+        ;;
+    buscar|sessoes|sessao|alertas|verificar)
+        exec sudo -u auditoria python3 "$CENTRAL" -c "$CONF" "$@"
+        ;;
+    help|--help|-h)
+        echo "=========================================="
+        echo "       AUDITORIA LINUX - MANAGEMENT"
+        echo "=========================================="
+        echo
+        echo "auditoria status     - Status completo"
+        echo "auditoria health     - Healthcheck"
+        echo "auditoria storage    - Verificar armazenamento"
+        echo "auditoria backup     - Executar backup"
+        echo "auditoria logs       - Logs dos servicos"
+        echo "auditoria timers     - Agendamentos"
+        echo "auditoria buscar     - Buscar eventos"
+        echo "auditoria sessoes    - Listar sessoes"
+        echo "auditoria sessao     - Investigar sessao"
+        echo "auditoria alertas    - Consultar alertas"
+        echo "auditoria integridade - Integridade avancada"
+        echo "auditoria verificar  - Verificar integridade"
+        echo
+        ;;
+    *)
+        echo "Comando invalido. Utilize: auditoria help"
+        exit 2
+        ;;
+esac

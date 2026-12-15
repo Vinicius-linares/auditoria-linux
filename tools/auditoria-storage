@@ -1,0 +1,86 @@
+#!/bin/bash
+
+RC=0
+
+DISK_WARN=80
+DISK_CRIT=90
+DB_WARN_MB=1024
+SPOOL_WARN_MB=500
+
+echo "========== AUDITORIA STORAGE =========="
+echo "Data: $(date '+%F %T')"
+echo
+
+check_size() {
+    local name="$1"
+    local path="$2"
+    local limit="$3"
+    local size
+
+    if [ ! -d "$path" ]; then
+        echo "[FAIL] $name: diretorio inexistente"
+        RC=2
+        return
+    fi
+
+    size=$(du -sm "$path" | awk '{print $1}')
+
+    if ! [[ "$size" =~ ^[0-9]+$ ]]; then
+        echo "[FAIL] $name: erro na leitura"
+        RC=2
+        return
+    fi
+
+    if [ "$size" -ge "$limit" ]; then
+        echo "[WARN] $name: ${size} MiB / ${limit} MiB"
+        [ "$RC" -lt 1 ] && RC=1
+    else
+        echo "[OK] $name: ${size} MiB / ${limit} MiB"
+    fi
+}
+
+echo "========== DISCO =========="
+
+for path in /var/lib/auditoria-central \
+            /var/lib/auditoria-agente \
+            /var/backups/auditoria-linux; do
+
+    usage=$(df -P "$path" 2>/dev/null |
+        awk 'NR==2 {gsub(/%/,"",$5); print $5}')
+
+    if ! [[ "$usage" =~ ^[0-9]+$ ]]; then
+        echo "[FAIL] $path: erro na leitura"
+        RC=2
+    elif [ "$usage" -ge "$DISK_CRIT" ]; then
+        echo "[CRITICAL] $path: ${usage}%"
+        RC=2
+    elif [ "$usage" -ge "$DISK_WARN" ]; then
+        echo "[WARN] $path: ${usage}%"
+        [ "$RC" -lt 1 ] && RC=1
+    else
+        echo "[OK] $path: ${usage}%"
+    fi
+done
+
+echo
+echo "========== ARMAZENAMENTO =========="
+
+check_size "Central SQLite" \
+    /var/lib/auditoria-central "$DB_WARN_MB"
+
+check_size "Spool do agente" \
+    /var/lib/auditoria-agente "$SPOOL_WARN_MB"
+
+echo
+echo "========== BACKUPS =========="
+
+du -sh /var/backups/auditoria-linux
+
+echo
+case "$RC" in
+    0) echo "STATUS: HEALTHY" ;;
+    1) echo "STATUS: WARNING" ;;
+    2) echo "STATUS: CRITICAL" ;;
+esac
+
+exit "$RC"

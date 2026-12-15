@@ -1,0 +1,10 @@
+[Unit]
+Description=Auditoria Linux - Backup diario
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+Unit=auditoria-backup.service
+
+[Install]
+WantedBy=timers.target

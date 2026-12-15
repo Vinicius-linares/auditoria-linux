@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+
+import argparse
+import sqlite3
+import hashlib
+import json
+from pathlib import Path
+from contextlib import closing
+
+GENESIS = "0" * 64
+
+parser = argparse.ArgumentParser(
+    description="Verificacao avancada de integridade"
+)
+parser.add_argument(
+    "--db",
+    default="/var/lib/auditoria-central/auditoria.db"
+)
+args = parser.parse_args()
+
+def hash_evento(ev):
+    sem = {k: v for k, v in ev.items() if k != "hash"}
+    canonico = json.dumps(
+        sem,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False
+    )
+    return hashlib.sha256(
+        canonico.encode("utf-8")
+    ).hexdigest()
+
+problemas = 0
+total = 0
+cadeias = 0
+
+def falha(msg):
+    global problemas
+    problemas += 1
+    print("[FAIL]", msg)
+
+print("========== AUDITORIA INTEGRIDADE ==========")
+
+try:
+    uri = Path(args.db).resolve().as_uri() + "?mode=ro"
+
+    with closing(sqlite3.connect(uri, uri=True)) as con:
+
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only=ON")
+        con.execute("BEGIN")
+
+        resultado = con.execute(
+            "PRAGMA integrity_check"
+        ).fetchall()
+
+        if [r[0] for r in resultado] != ["ok"]:
+            raise RuntimeError("Integridade SQLite invalida")
+
+        print("[OK] Integridade fisica SQLite")
+
+        grupos = con.execute("""
+            SELECT DISTINCT host, epoca
+            FROM eventos
+            ORDER BY host, epoca
+        """).fetchall()
+
+        finais = {}
+
+        for grupo in grupos:
+            host = grupo["host"]
+            epoca = grupo["epoca"]
+
+            seq_esperada = 1
+            hash_anterior = GENESIS
+            quantidade = 0
+            erros_antes = problemas
+
+            print()
+            print("Host:", host)
+            print("Epoca:", epoca)
+
+            registros = con.execute("""
+                SELECT seq, dados, hash, hash_anterior
+                FROM eventos
+                WHERE host=? AND epoca=?
+                ORDER BY seq
+            """, (host, epoca))
+
+            for r in registros:
+                ev = json.loads(r["dados"])
+
+                if r["seq"] != seq_esperada:
+                    falha(f"Sequencia esperada {seq_esperada}, encontrada {r['seq']}")
+
+                if r["hash_anterior"] != hash_anterior:
+                    falha(f"Cadeia quebrada no seq {r['seq']}")
+
+                if hash_evento(ev) != r["hash"]:
+                    falha(f"Hash invalido no seq {r['seq']}")
+
+                if (
+                    ev.get("hash") != r["hash"]
+                    or ev.get("hash_anterior") != r["hash_anterior"]
+                    or ev.get("seq") != r["seq"]
+                    or ev.get("host") != host
+                    or ev.get("epoca") != epoca
+                ):
+                    falha(f"Metadados divergentes no seq {r['seq']}")
+
+                hash_anterior = r["hash"]
+                seq_esperada = r["seq"] + 1
+                quantidade += 1
+                total += 1
+
+            finais[(host, epoca)] = (
+                seq_esperada - 1,
+                hash_anterior
+            )
+
+            cadeias += 1
+
+            print("Eventos:", quantidade)
+
+            if problemas == erros_antes:
+                print("[OK] Cadeia integra desde GENESIS")
+
+        print()
+        print("========== CONTROLE DOS HOSTS ==========")
+
+        hosts = con.execute("""
+            SELECT nome, epoca, ultimo_seq, ultimo_hash
+            FROM hosts
+        """).fetchall()
+
+        nomes = {h["nome"] for h in hosts}
+
+        for host, epoca in finais:
+            if host not in nomes:
+                falha(f"Cadeia sem host cadastrado: {host}")
+
+        for h in hosts:
+            nome = h["nome"]
+            epoca = h["epoca"]
+
+            if not epoca and not h["ultimo_seq"]:
+                if any(k[0] == nome for k in finais):
+                    falha(f"Host sem controle de cadeia: {nome}")
+                else:
+                    print("[INFO]", nome, "- sem eventos")
+                continue
+
+            esperado = finais.get((nome, epoca))
+
+            if esperado is None:
+                falha(f"Cadeia atual ausente: {nome}")
+                continue
+
+            if esperado != (
+                h["ultimo_seq"],
+                h["ultimo_hash"]
+            ):
+                falha(f"Controle final divergente: {nome}")
+            else:
+                print("[OK]", nome, "- sequencia e hash final")
+
+except Exception as erro:
+    print("[FAIL]", type(erro).__name__)
+    raise SystemExit(2)
+
+print()
+print("========== RESULTADO ==========")
+print("Cadeias verificadas:", cadeias)
+print("Eventos verificados:", total)
+print("Problemas encontrados:", problemas)
+
+if problemas:
+    print("STATUS: INTEGRITY FAILED")
+    raise SystemExit(1)
+
+if not total:
+    print("STATUS: NO EVENTS")
+    raise SystemExit(2)
+
+print("STATUS: INTEGRITY OK")
+raise SystemExit(0)
