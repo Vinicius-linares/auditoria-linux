@@ -1,10 +1,14 @@
 # Painel web
 
-Telas reais do painel da central, capturadas num navegador (motor Chromium) com os dados do laboratório de 12/12/2026, os mesmos de [`investigacao.md`](investigacao.md). Origem `127.0.0.1` porque as sessões SSH de teste foram feitas na própria máquina. A contagem de alertas inclui rodadas de teste anteriores.
+Telas reais do painel da central, capturadas num navegador (motor Chromium) com os dados do laboratório de 12/12/2026 (e duas sessões de 15/12, na tela de atividade), os mesmos de [`investigacao.md`](investigacao.md). Origem `127.0.0.1` porque as sessões SSH de teste foram feitas na própria máquina. A contagem de alertas inclui rodadas de teste anteriores.
+
+## Entrada
+
+![Tela de entrada](painel/00-login.png)
 
 ## Atividade
 
-Busca por usuário, servidor, tipo, horário e texto. Aqui: tudo o que o `vinicius` rodou como root.
+Comandos digitados, agrupados por sessão, com busca por usuário, servidor, horário e texto. Aqui: o que o `vinicius` digitou, marcando "Só o que rodou como root". Linhas em vermelho rodaram como root.
 
 ![Atividade](painel/01-atividade-vinicius-como-root.png)
 
@@ -20,7 +24,7 @@ Linha do tempo da sessão 17: o `vinicius` entra, vira root com `sudo -i`, lê o
 
 ![Linha do tempo da sessão](painel/03-sessao-linha-do-tempo.png)
 
-O que foi digitado, separado por quem estava no terminal (`#` é root, `$` é usuário comum):
+O que foi digitado, separado por quem estava no terminal (`#` é root, `$` é usuário comum). O `useradd` aparece marcado como comando perigoso:
 
 ![O que foi digitado](painel/04-sessao-o-que-foi-digitado.png)
 
@@ -30,7 +34,7 @@ O que foi digitado, separado por quem estava no terminal (`#` é root, `$` é us
 
 ## Uma tentativa de desligar a auditoria
 
-Sessão 20: como root, o `vinicius` tenta `auditctl -D`, `auditctl -e 0` e `systemctl stop auditd`, e mata o auditd. Os alertas aparecem no topo da sessão.
+Sessão 20: como root, o `vinicius` tenta `auditctl -D`, `auditctl -e 0` e `systemctl stop auditd`, e mata o auditd. Os alertas aparecem no topo da sessão, e o `systemctl stop auditd` vem marcado como perigoso.
 
 ![Sessão do ataque](painel/06-sessao-ataque.png)
 

@@ -181,7 +181,9 @@ Exemplos com saídas reais, incluindo os dois ataques testados, estão em [`exem
 
 O painel fica em `https://SUA-CENTRAL:8443` e mostra a mesma coisa que a linha de comando, com filtros. Mais telas, com explicação, em [`exemplos/painel.md`](exemplos/painel.md).
 
-![Linha do tempo de uma sessão no painel](exemplos/painel/03-sessao-linha-do-tempo.png)
+![Comandos digitados no painel, root em vermelho](exemplos/painel/01-atividade-vinicius-como-root.png)
+
+![O que foi digitado numa sessão](exemplos/painel/04-sessao-o-que-foi-digitado.png)
 
 ![Alertas de uma tentativa de desligar a auditoria](exemplos/painel/06-sessao-ataque.png)
 
