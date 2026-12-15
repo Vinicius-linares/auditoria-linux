@@ -80,6 +80,9 @@ O painel por dentro ganhou o mesmo visual: fundo escuro com grade, verde no luga
 nos botões, abas e links, e o logo do menu e o ícone da aba iguais ao da tela de entrada.
 Na impressão a página continua clara.
 
+Os quatro indicadores do topo ganharam imagens próprias (servidores, eventos, root e
+alertas), com um escudo verde no lugar do aviso quando não há alertas pendentes.
+
 ### Falsos alertas corrigidos
 
 | Antes | Causa | Agora |

@@ -178,6 +178,7 @@ select { padding-right: 28px; }
 .kpi { display: flex; align-items: center; gap: 14px; background: var(--painel); border: 1px solid var(--borda); border-radius: var(--raio);
   padding: 16px 18px; box-shadow: var(--sombra); text-align: left; color: var(--texto); font-weight: 400; justify-content: flex-start; }
 button.kpi:hover { border-color: #fecaca; background: var(--painel); box-shadow: var(--sombra-alta); }
+.kpi-img { width: 54px; height: 54px; flex: none; display: block; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, .35)); }
 .kpi-icone { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; flex: none; }
 .kpi-icone svg.ic { width: 21px; height: 21px; }
 .kpi b { display: block; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
@@ -446,7 +447,7 @@ a.botao i[data-ic], a.discreto i[data-ic] { width: 16px; height: 16px; }
 @media (max-width: 520px) {
   .resumo { grid-template-columns: 1fr 1fr; gap: 10px; }
   .kpi { padding: 12px; gap: 10px; }
-  .kpi-icone { width: 34px; height: 34px; }
+  .kpi-icone, .kpi-img { width: 38px; height: 38px; }
   .kpi b { font-size: 20px; }
   .lateral nav button span:not(.contador) { display: none; }
 }

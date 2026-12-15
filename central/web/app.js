@@ -139,14 +139,14 @@ async function carregarResumo() {
   const r = await api("/api/v1/resumo");
   estado.resumo = r;
   const num = n => Number(n || 0).toLocaleString("pt-BR");
-  const kpi = (icone, cor, valor, rotulo) =>
-    `<span class="kpi-icone ${cor}">${ic(icone)}</span><div><b>${num(valor)}</b><span class="rotulo">${rotulo}</span></div>`;
+  const kpi = (imagem, valor, rotulo) =>
+    `<img class="kpi-img" src="kpi-${imagem}.svg" alt=""><div><b>${num(valor)}</b><span class="rotulo">${rotulo}</span></div>`;
   $("#resumo").innerHTML = `
-    <div class="kpi">${kpi("servidor", "c-azul", r.hosts, "servidores")}</div>
-    <div class="kpi">${kpi("atividade", "c-roxo", r.eventos_24h, "eventos nas últimas 24 h")}</div>
-    <div class="kpi">${kpi("coroa", "c-laranja", r.comandos_root_24h, "comandos como root (24 h)")}</div>
+    <div class="kpi">${kpi("servidores", r.hosts, "servidores")}</div>
+    <div class="kpi">${kpi("eventos", r.eventos_24h, "eventos nas últimas 24 h")}</div>
+    <div class="kpi">${kpi("root", r.comandos_root_24h, "comandos como root (24 h)")}</div>
     <button type="button" class="kpi ${r.alertas_pendentes ? "alerta" : ""}" data-ir="alertas" title="Ver alertas">
-      ${kpi(r.alertas_pendentes ? "aviso" : "ok", r.alertas_pendentes ? "c-vermelho" : "c-verde", r.alertas_pendentes, "alertas graves pendentes")}</button>`;
+      ${kpi(r.alertas_pendentes ? "alertas" : "ok", r.alertas_pendentes, "alertas graves pendentes")}</button>`;
   marcarAtualizado();
   const n = $("#n-alertas");
   n.textContent = r.alertas_pendentes;

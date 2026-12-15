@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="fundo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#44141a"/><stop offset="1" stop-color="#1c0b10"/></linearGradient>
+    <radialGradient id="brilho" cx=".5" cy=".45" r=".6"><stop offset="0" stop-color="#ef4444" stop-opacity=".4"/><stop offset="1" stop-color="#ef4444" stop-opacity="0"/></radialGradient>
+    <linearGradient id="tri" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f87171"/><stop offset="1" stop-color="#b91c1c"/></linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#fundo)"/>
+  <rect width="64" height="64" rx="16" fill="url(#brilho)"/>
+  <rect x=".5" y=".5" width="63" height="63" rx="15.5" fill="none" stroke="#ef4444" stroke-opacity=".55"/>
+  <g fill="none" stroke="#f87171" stroke-linecap="round" stroke-width="1.8" stroke-opacity=".55">
+    <path d="M12 22a24 24 0 0 0 0 20"/><path d="M52 22a24 24 0 0 1 0 20"/>
+    <path d="M7 17a32 32 0 0 0 0 30" stroke-opacity=".3"/><path d="M57 17a32 32 0 0 1 0 30" stroke-opacity=".3"/>
+  </g>
+  <path d="M32 12 L51 46 Q52.5 49 49 49 L15 49 Q11.5 49 13 46 Z" fill="url(#tri)" stroke="#fecaca" stroke-width="1.4" stroke-linejoin="round"/>
+  <rect x="29.6" y="23" width="4.8" height="15" rx="2.4" fill="#fff"/>
+  <circle cx="32" cy="43" r="2.7" fill="#fff"/>
+</svg>
