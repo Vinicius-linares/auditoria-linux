@@ -3,7 +3,7 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const estado = { resumo: null, ultimoIdAtividade: null, sessao: null, visao: "linha" };
+const estado = { resumo: null, ultimoIdAtividade: null, sessao: null, visao: "digitados", visaoAt: "digitados", linhasAt: [] };
 
 const ROTULOS = {
   exec: "comando", teclas: "digitou", sudo: "sudo", privilegio: "virou outro usuário",
@@ -37,6 +37,11 @@ function haQuanto(s) {
   if (s < 3600) return `há ${Math.round(s / 60)} min`;
   if (s < 86400) return `há ${Math.round(s / 3600)} h`;
   return `há ${Math.round(s / 86400)} dias`;
+}
+function hora(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000), p = n => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 function paraEpoch(v) { return v ? String(new Date(v).getTime() / 1000) : ""; }
 
@@ -118,18 +123,91 @@ function marcaAuto(e) {
 }
 
 // ---------------- atividade ----------------
+const EXPLICA_AT = {
+  digitados: "O que cada pessoa digitou no terminal, agrupado por sessão. Linhas em vermelho rodaram como root.",
+  sistema: "Comandos que ninguém digitou: .bashrc e motd no login, filhos de scripts e programas, cron, serviços e o próprio agente.",
+  eventos: "Logins, sudo/su, arquivos vigiados, contas, serviços e teclas gravadas pelo TTY.",
+};
+
+// Um bloco de terminal: cada comando numa linha, com hora, prompt (usuário@servidor:pasta) e o comando.
+function linhasTerminal(execs, host) {
+  return execs.map(e => {
+    // o prompt mostra o dono do shell (usuário real); o vermelho marca o que rodou com poder de root,
+    // como o próprio "sudo -i" digitado pelo usuário comum
+    const quem = e.usuario_real || e.usuario_efetivo || e.usuario || "?";
+    const root = (e.usuario_efetivo || quem) === "root";
+    const falha = e.sucesso === 0 || e.sucesso === false;
+    return `<div class="t-linha${root ? " root" : ""}${falha ? " falha" : ""}" title="${esc(quando(e.ts))}${falha ? " · terminou com erro" : ""}">` +
+      `<span class="t-hora">${hora(e.ts)}</span>` +
+      `<span class="t-prompt">${esc(quem)}@${esc((host || e.host || "").split(".")[0])}:${esc(e.cwd || "?")}${quem === "root" ? "#" : "$"}</span> ` +
+      `<span class="t-cmd">${esc(e.cmd)}</span>${falha ? `<span class="t-erro">✗</span>` : ""}</div>`;
+  }).join("");
+}
+
+function desenharDigitados(linhas) {
+  const grupos = new Map();
+  for (const e of linhas) {
+    const k = `${e.host}|${e.boot_id || ""}|${e.ses}`;
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(e);
+  }
+  const html = [...grupos.values()].map(g => {
+    const execs = [...g].reverse();          // a API devolve do mais novo para o mais antigo
+    const p = execs[0], u = execs[execs.length - 1];
+    const login = p.usuario && p.usuario !== "unset" ? p.usuario : "?";
+    const nRoot = execs.filter(e => e.usuario_efetivo === "root" && login !== "root").length;
+    return `<div class="terminal">
+      <div class="term-cab">
+        <span><b>${esc(login)}</b> em <b>${esc(p.host)}</b> · ${quando(p.ts)} até ${hora(u.ts)} · ${execs.length} comando(s)${nRoot ? ` · <span class="como root">${nRoot} como root</span>` : ""}</span>
+        ${linkSessao(p) ? `<a href="#" class="link-sessao abrir" data-host="${esc(p.host)}" data-ses="${p.ses}" data-boot="${esc(p.boot_id || "")}">abrir sessão #${p.ses}</a>` : ""}
+      </div>
+      <div class="t-corpo">${linhasTerminal(execs, p.host)}</div></div>`;
+  }).join("");
+  $("#r-digitados").innerHTML = html || `<p class="vazio cartao">Nenhum comando digitado com esses filtros.</p>`;
+}
+
+function origemRotulo(e) {
+  const o = origemCmd(e);
+  return `<span class="origem o-${esc(o || "auto")}">${esc(o === "sistema" ? "sistema" : "automático")}</span>` +
+    (o !== "sistema" && e.via ? ` <span class="sutil">${esc(e.via === "login" ? "no login" : "via " + e.via)}</span>` : "");
+}
+
+function trocarVisaoAtividade(v) {
+  estado.visaoAt = v;
+  for (const b of $$("#visoes-atividade button")) b.classList.toggle("ativa", b.dataset.visaoAt === v);
+  for (const l of $$(".so-eventos")) l.classList.toggle("oculto", v !== "eventos");
+  $("#explica-atividade").textContent = EXPLICA_AT[v];
+  $("#r-digitados").classList.toggle("oculto", v !== "digitados");
+  $("#tab-sistema").classList.toggle("oculto", v !== "sistema");
+  $("#tab-eventos").classList.toggle("oculto", v !== "eventos");
+  buscarAtividade();
+}
+
 async function buscarAtividade(mais = false) {
+  const v = estado.visaoAt;
   const q = filtros($("#f-atividade"));
-  if (q.get("mostrar_auto")) q.delete("mostrar_auto"); else q.set("so_digitados", "1");
-  q.set("limite", "200");
+  if (v === "digitados") { q.set("tipo", "exec"); q.set("origem", "digitado"); }
+  else if (v === "sistema") { q.set("tipo", "exec"); q.set("origem", "automatico,sistema"); }
+  q.set("limite", "300");
   if (mais && estado.ultimoIdAtividade) q.set("antes_id", estado.ultimoIdAtividade);
   const linhas = await api("/api/v1/eventos?" + q);
-  const html = linhas.map(e => `<tr class="${ehAutomatico(e) ? "auto" : ""}">
-      <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td>${esc(e.usuario === "unset" ? "(sistema)" : e.usuario)}</td><td>${como(e)}</td>
-      <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}${marcaAuto(e)}</td><td>${linkSessao(e)}</td></tr>`).join("");
-  $("#t-atividade").innerHTML = (mais ? $("#t-atividade").innerHTML : "") + (html || (mais ? "" : `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`));
+  estado.linhasAt = (mais ? estado.linhasAt : []).concat(linhas);
   estado.ultimoIdAtividade = linhas.length ? Math.min(...linhas.map(l => l.id)) : null;
-  $("#mais-atividade").classList.toggle("oculto", linhas.length < 200);
+  $("#mais-atividade").classList.toggle("oculto", linhas.length < 300);
+  const todas = estado.linhasAt;
+  if (v === "digitados") return desenharDigitados(todas);
+  if (v === "sistema") {
+    $("#t-sistema").innerHTML = todas.map(e => `<tr>
+      <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td class="nowrap">${origemRotulo(e)}</td>
+      <td>${esc(e.usuario === "unset" ? "(sistema)" : e.usuario)}</td><td>${como(e)}</td>
+      <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td><td>${linkSessao(e)}</td></tr>`).join("")
+      || `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`;
+    return;
+  }
+  $("#t-atividade").innerHTML = todas.map(e => `<tr>
+      <td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${esc(e.host)}</td><td>${esc(e.usuario === "unset" ? "(sistema)" : e.usuario)}</td><td>${como(e)}</td>
+      <td>${rotuloTipo(e)}</td><td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td><td>${linkSessao(e)}</td></tr>`).join("")
+    || `<tr><td colspan="7" class="vazio">Nada encontrado com esses filtros.</td></tr>`;
 }
 
 // ---------------- sessões ----------------
@@ -174,19 +252,28 @@ function desenharSessao() {
     </div>`;
   $("#sessao-alertas").innerHTML = s.alertas.filter(a => a.severidade !== "info").map(a =>
     `<div class="faixa sev-${esc(a.severidade)}">${quando(a.ts)} · ${esc(a.titulo)}</div>`).join("");
-  const mostrarAuto = $("#mostrar-auto").checked;
-  const visiveis = evs.filter(e => mostrarAuto || !ehAutomatico(e));
   const corpo = $("#sessao-corpo");
-  if (estado.visao === "teclas") {
+  if (estado.visao === "digitados") {
+    corpo.innerHTML = digitados.length
+      ? `<div class="terminal"><div class="term-cab"><span>${digitados.length} comando(s) digitado(s) por <b>${esc(usuario)}</b>. Linhas em vermelho rodaram como root.</span></div>
+         <div class="t-corpo">${linhasTerminal(digitados, s.host)}</div></div>`
+      : `<p class="vazio cartao">Nenhum comando digitado nesta sessão.</p>`;
+  } else if (estado.visao === "sistema") {
+    const as = evs.filter(ehAutomatico);
+    corpo.innerHTML = as.length ? `<table class="dados"><thead><tr><th>Quando</th><th>Origem</th><th>Como</th><th>Comando</th></tr></thead><tbody>` +
+      as.map(e => `<tr><td class="nowrap">${quando(e.ts)}</td><td class="nowrap">${origemRotulo(e)}</td><td>${como(e)}</td>
+        <td class="cmd" title="${esc(e.cwd || "")}">${esc(e.cmd)}</td></tr>`).join("") + `</tbody></table>`
+      : `<p class="vazio cartao">Nenhum comando automático ou do sistema nesta sessão.</p>`;
+  } else if (estado.visao === "teclas") {
     const blocos = evs.filter(e => e.tipo === "teclas");
     corpo.innerHTML = blocos.map(e => `<div class="terminal">
         <div class="term-cab">${quando(e.ts)} · digitado como <b>${esc(e.usuario_real)}</b> no ${esc(e.comm || "")}${e.tty ? " (" + esc(e.tty) + ")" : ""}</div>
         <pre>${esc(e.teclas).split("\n").filter(Boolean).map(l => `<span class="prompt">${e.usuario_real === "root" ? "#" : "$"}</span> ${l}`).join("\n")}</pre></div>`).join("")
       || `<p class="vazio">Nada digitado registrado. Ative o pam_tty_audit (veja o README). As teclas chegam quando o shell termina ou o buffer enche.</p>`;
   } else if (estado.visao === "arvore") {
-    corpo.innerHTML = arvore(visiveis.filter(e => e.tipo === "exec"));
+    corpo.innerHTML = arvore(evs.filter(e => e.tipo === "exec"));
   } else {
-    corpo.innerHTML = `<table class="dados linha-tempo"><tbody>` + visiveis.map(e => {
+    corpo.innerHTML = `<table class="dados linha-tempo"><tbody>` + evs.map(e => {
       if (e.tipo === "teclas") {
         return `<tr class="l-teclas"><td class="nowrap">${quando(e.ts)}</td><td>${rotuloTipo(e)}</td><td>${como(e)}</td>
           <td><pre>${esc(e.teclas)}</pre></td></tr>`;
@@ -317,7 +404,7 @@ async function iniciar() {
   $("#tela-login").classList.add("oculto");
   $("#app").classList.remove("oculto");
   await carregarResumo();
-  await buscarAtividade();
+  trocarVisaoAtividade(estado.visaoAt);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -333,7 +420,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#f-sessoes").addEventListener("submit", e => { e.preventDefault(); buscarSessoes(); });
   $("#f-alertas").addEventListener("submit", e => { e.preventDefault(); buscarAlertas(); });
   $("#voltar").addEventListener("click", () => { trocarAba("sessoes"); buscarSessoes(); });
-  $("#mostrar-auto").addEventListener("change", desenharSessao);
+  for (const b of $$("#visoes-atividade button")) b.addEventListener("click", () => trocarVisaoAtividade(b.dataset.visaoAt));
   $("#al-periodo").addEventListener("change", e => {
     for (const l of $$(".al-datas")) l.classList.toggle("oculto", e.target.value !== "custom");
   });

@@ -42,7 +42,7 @@ Então, quando o `vinicius` entra por SSH, dá `sudo -i` e depois `su - bob`, ca
 
 - Recebe lotes, confere assinatura, horário, hash de cada evento e a continuidade da cadeia. Grava em SQLite.
 - Gera alertas (tentativa de desligar a auditoria, apagar log, mexer em contas, virar root, servidor que parou de responder etc.).
-- Painel web com abas Atividade, Sessões, Alertas e Servidores; a visão de sessão mostra a linha do tempo, o que foi digitado e a árvore de processos.
+- Painel web com abas Atividade, Sessões, Alertas e Servidores. Os comandos digitados aparecem como um terminal por sessão (root em vermelho), separados do que é automático ou do sistema; a visão de sessão mostra também as teclas gravadas, a linha do tempo completa e a árvore de processos.
 - Linha de comando para as mesmas buscas (útil por SSH e em scripts).
 
 ## Por que essa escolha

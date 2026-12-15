@@ -18,7 +18,11 @@ Agora a central classifica cada comando quando ele chega:
   `.bashrc`/motd, ou o comando digitado que o originou (ex.: `via /tmp/deploy.sh`);
 - **sistema**: sem login (serviços, timers, o próprio agente).
 
-O painel mostra só os digitados por padrão, com a opção "Mostrar comandos automáticos".
+No painel, a aba Atividade abre em **Comandos digitados**: cada sessão vira um bloco de
+terminal com hora, `usuário@servidor:pasta$` e o comando, e as linhas que rodaram como
+root ficam em vermelho. O que é automático ou do sistema fica à parte, em
+**Sistema e automáticos** (com a origem de cada um), e logins, sudo, arquivos e teclas
+em **Outros eventos**. A tela de uma sessão segue a mesma divisão.
 A contagem de "comandos como root" usa só os digitados. Os alertas continuam valendo
 para todos os processos: um script que apaga log gera alerta do mesmo jeito.
 

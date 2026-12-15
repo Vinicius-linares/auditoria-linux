@@ -94,3 +94,24 @@ tr.auto, li.auto > code, li.auto > .como { opacity: .55; }
 .visto { display: block; font-size: 11.5px; color: var(--sutil); }
 .acoes-lote { display: flex; gap: 12px; align-items: center; margin: -4px 0 10px; }
 .servidor .fixar-regras { margin-top: 10px; margin-left: 6px; }
+
+/* Atividade: digitados em destaque, sistema à parte */
+.visoes { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.visoes button { background: var(--painel); color: var(--texto); border-color: var(--borda); padding: 8px 16px; }
+.visoes button.ativa { background: var(--texto); color: #fff; border-color: var(--texto); }
+.explica { color: var(--sutil); font-size: 12.5px; margin: 0 0 10px; }
+.term-cab { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+.term-cab b { color: #e6edf6; font-weight: 600; }
+.term-cab a { color: #8fb4ff; text-decoration: none; white-space: nowrap; }
+.term-cab a:hover { text-decoration: underline; }
+.t-corpo { padding: 8px 0; font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; }
+.t-linha { display: flex; gap: 10px; padding: 2px 14px; align-items: baseline; }
+.t-linha:hover { background: rgba(255, 255, 255, .05); }
+.t-hora { color: #6f7f95; flex: none; font-size: 12px; }
+.t-prompt { color: #7fd18b; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-cmd { color: #f2f6fb; word-break: break-all; }
+.t-linha.root { background: rgba(198, 47, 47, .16); }
+.t-linha.root .t-prompt { color: #ff8a8a; font-weight: 600; }
+.t-erro { color: #ff8a8a; margin-left: 6px; }
+.origem { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 10px; background: #eef1f5; color: #3b4555; }
+.origem.o-sistema { background: #e9e4f6; color: var(--roxo); }

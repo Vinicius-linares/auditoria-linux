@@ -35,16 +35,21 @@
 
   <main>
     <section id="aba-atividade" class="aba">
+      <div class="visoes" id="visoes-atividade">
+        <button data-visao-at="digitados" class="ativa">Comandos digitados</button>
+        <button data-visao-at="sistema">Sistema e automáticos</button>
+        <button data-visao-at="eventos">Outros eventos</button>
+      </div>
+      <p class="explica" id="explica-atividade"></p>
       <form id="f-atividade" class="filtros">
         <label>Servidor <select name="host" class="sel-host"></select></label>
         <label>Usuário <select name="usuario" class="sel-usuario"></select></label>
-        <label>Tipo
+        <label class="so-eventos oculto">Tipo
           <select name="tipo">
-            <option value="">Tudo</option>
-            <option value="exec">Comandos e processos</option>
-            <option value="teclas">O que foi digitado</option>
+            <option value="sudo,privilegio,privilegio_fim,autenticacao,login,sessao_inicio,sessao_fim,teclas,arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Tudo</option>
             <option value="sudo,privilegio,privilegio_fim,autenticacao">sudo / su</option>
             <option value="login,sessao_inicio,sessao_fim">Logins</option>
+            <option value="teclas">Teclas gravadas (TTY)</option>
             <option value="arquivo,syscall,config_auditoria,daemon_auditoria,anomalia,conta,servico,agente">Arquivos e sistema</option>
           </select>
         </label>
@@ -52,11 +57,15 @@
         <label>Até <input name="ate" type="datetime-local"></label>
         <label class="largo">Texto <input name="texto" placeholder="ex.: shadow, rm -rf, /etc/"></label>
         <label class="check"><input name="como_root" type="checkbox" value="1"> Só o que rodou como root</label>
-        <label class="check" title="Comandos que rodaram sozinhos: .bashrc, motd, filhos de scripts, cron e serviços"><input name="mostrar_auto" type="checkbox" value="1"> Mostrar comandos automáticos e do sistema</label>
         <button type="submit">Buscar</button>
       </form>
-      <table class="dados">
-        <thead><tr><th>Quando</th><th>Servidor</th><th>Usuário</th><th>Como</th><th>Tipo</th><th>Comando / detalhe</th><th>Sessão</th></tr></thead>
+      <div id="r-digitados"></div>
+      <table class="dados oculto" id="tab-sistema">
+        <thead><tr><th>Quando</th><th>Servidor</th><th>Origem</th><th>Usuário</th><th>Como</th><th>Comando</th><th>Sessão</th></tr></thead>
+        <tbody id="t-sistema"></tbody>
+      </table>
+      <table class="dados oculto" id="tab-eventos">
+        <thead><tr><th>Quando</th><th>Servidor</th><th>Usuário</th><th>Como</th><th>Tipo</th><th>Detalhe</th><th>Sessão</th></tr></thead>
         <tbody id="t-atividade"></tbody>
       </table>
       <button id="mais-atividade" class="discreto oculto">Carregar mais</button>
@@ -81,10 +90,11 @@
       <div id="sessao-cab" class="cartao"></div>
       <div id="sessao-alertas"></div>
       <div class="sub-abas">
-        <button data-visao="linha" class="ativa">Linha do tempo</button>
-        <button data-visao="teclas">O que foi digitado</button>
+        <button data-visao="digitados" class="ativa">Comandos digitados</button>
+        <button data-visao="teclas">Teclas gravadas</button>
+        <button data-visao="sistema">Sistema e automáticos</button>
+        <button data-visao="linha">Linha do tempo completa</button>
         <button data-visao="arvore">Árvore de processos</button>
-        <label class="check"><input id="mostrar-auto" type="checkbox"> Mostrar comandos automáticos (login, scripts, programas)</label>
       </div>
       <div id="sessao-corpo"></div>
     </section>
